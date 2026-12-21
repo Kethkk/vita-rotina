@@ -1,0 +1,1264 @@
+import express from 'express';
+import cors from 'cors';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import db, {
+  getSetting,
+  setSetting,
+  getGeminiApiKey,
+  todayISO,
+  addDaysISO,
+  daysUntil,
+} from './db.js';
+import {
+  callGemini,
+  buildTrainerContext,
+  buildNutritionContext,
+} from './gemini.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+
+const app = express();
+const PORT = Number(process.env.PORT || 3080);
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+function enrichInventoryItem(item) {
+  const daysLeft = daysUntil(item.run_out_date);
+  const totalDays = Math.max(
+    1,
+    item.estimated_duration_days ||
+      Math.max(1, daysUntil(item.run_out_date) - daysUntil(item.start_date))
+  );
+  const percentRemaining = Math.max(0, Math.min(100, Math.round((daysLeft / totalDays) * 100)));
+
+  let status = 'ok';
+  if (daysLeft <= 0) status = 'acabou';
+  else if (daysLeft <= 7) status = 'critico';
+  else if (daysLeft <= 21) status = 'atencao';
+
+  const monthlyCost = totalDays > 0 ? Number(((Number(item.price) || 0) * (30 / totalDays)).toFixed(2)) : 0;
+
+  return {
+    ...item,
+    days_left: daysLeft,
+    percent_remaining: percentRemaining,
+    status,
+    monthly_cost: monthlyCost,
+  };
+}
+
+function computeStreak(logDates) {
+  const uniqueDates = [...new Set(logDates)].sort().reverse();
+  if (!uniqueDates.length) return 0;
+
+  const today = todayISO();
+  const yesterday = addDaysISO(today, -1);
+  if (uniqueDates[0] !== today && uniqueDates[0] !== yesterday) {
+    return 0;
+  }
+
+  let streak = 1;
+  for (let i = 1; i < uniqueDates.length; i++) {
+    const prev = new Date(`${uniqueDates[i - 1]}T12:00:00Z`);
+    const curr = new Date(`${uniqueDates[i]}T12:00:00Z`);
+    const diff = Math.round((prev.getTime() - curr.getTime()) / 86400000);
+    if (diff === 1) streak++;
+    else break;
+  }
+  return streak;
+}
+
+function parseJsonBlock(text) {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text.trim();
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+  }
+  return JSON.parse(candidate);
+}
+
+// ==========================================
+// HEALTH & SETTINGS
+// ==========================================
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    app: 'Vita — Rotina Pessoal',
+    hasApiKey: Boolean(getGeminiApiKey()),
+    model: getSetting('gemini_model', 'gemini-2.5-flash'),
+    today: todayISO(),
+  });
+});
+
+app.get('/api/settings', (_req, res) => {
+  const storedKey = getSetting('gemini_api_key', '').trim();
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  const activeKey = storedKey || envKey;
+
+  const maskKey = (k) => {
+    if (!k) return '';
+    if (k.length <= 10) return '••••••••';
+    return `${k.slice(0, 6)}••••••${k.slice(-4)}`;
+  };
+
+  res.json({
+    user_name: getSetting('user_name', ''),
+    gemini_model: getSetting('gemini_model', 'gemini-2.5-flash'),
+    theme: getSetting('theme', 'light'),
+    fitness_profile: JSON.parse(getSetting('fitness_profile', '{}') || '{}'),
+    nutrition_profile: JSON.parse(getSetting('nutrition_profile', '{}') || '{}'),
+    has_api_key: Boolean(activeKey),
+    api_key_source: storedKey ? 'saved' : envKey ? 'env' : 'none',
+    masked_api_key: maskKey(activeKey),
+  });
+});
+
+app.put('/api/settings', (req, res) => {
+  const {
+    user_name,
+    gemini_api_key,
+    clear_api_key,
+    gemini_model,
+    theme,
+    fitness_profile,
+    nutrition_profile,
+  } = req.body || {};
+
+  if (typeof user_name === 'string') setSetting('user_name', user_name.trim());
+  if (typeof gemini_model === 'string' && gemini_model.trim()) {
+    setSetting('gemini_model', gemini_model.trim());
+  }
+  if (theme === 'light' || theme === 'dark') setSetting('theme', theme);
+  if (fitness_profile && typeof fitness_profile === 'object') {
+    setSetting('fitness_profile', JSON.stringify(fitness_profile));
+  }
+  if (nutrition_profile && typeof nutrition_profile === 'object') {
+    setSetting('nutrition_profile', JSON.stringify(nutrition_profile));
+  }
+  if (clear_api_key) {
+    setSetting('gemini_api_key', '');
+  } else if (typeof gemini_api_key === 'string' && gemini_api_key.trim()) {
+    setSetting('gemini_api_key', gemini_api_key.trim());
+  }
+
+  res.json({ ok: true });
+});
+
+app.post('/api/settings/test-gemini', async (req, res) => {
+  try {
+    const testKey = req.body?.gemini_api_key?.trim();
+    const testModel = req.body?.gemini_model?.trim() || getSetting('gemini_model', 'gemini-2.5-flash');
+    if (testKey) {
+      setSetting('gemini_api_key', testKey);
+    }
+    const result = await callGemini({
+      modelOverride: testModel,
+      systemInstruction: 'Responda apenas com uma saudação curta de 1 frase em português confirmando que a conexão funcionou.',
+      messages: [{ role: 'user', content: 'Teste de conexão do app Vita.' }],
+    });
+    res.json({ ok: true, model: result.model, reply: result.text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({
+      ok: false,
+      error: err.message || 'Falha ao conectar com a Gemini API.',
+    });
+  }
+});
+
+app.get('/api/export', (_req, res) => {
+  const payload = {
+    exported_at: new Date().toISOString(),
+    app: 'Vita',
+    settings: {
+      user_name: getSetting('user_name', ''),
+      gemini_model: getSetting('gemini_model', 'gemini-2.5-flash'),
+      theme: getSetting('theme', 'light'),
+      fitness_profile: JSON.parse(getSetting('fitness_profile', '{}') || '{}'),
+      nutrition_profile: JSON.parse(getSetting('nutrition_profile', '{}') || '{}'),
+    },
+    workout_plans: db.prepare('SELECT * FROM workout_plans').all(),
+    workout_logs: db.prepare('SELECT * FROM workout_logs').all(),
+    fitness_metrics: db.prepare('SELECT * FROM fitness_metrics').all(),
+    meal_plan: db.prepare('SELECT * FROM meal_plan').all(),
+    meal_logs: db.prepare('SELECT * FROM meal_logs').all(),
+    water_logs: db.prepare('SELECT * FROM water_logs').all(),
+    skincare_products: db.prepare('SELECT * FROM skincare_products').all(),
+    medications: db.prepare('SELECT * FROM medications').all(),
+    restock_history: db.prepare('SELECT * FROM restock_history').all(),
+  };
+
+  res.setHeader('Content-Disposition', `attachment; filename="vita-backup-${todayISO()}.json"`);
+  res.json(payload);
+});
+
+app.post('/api/seed-demo', (_req, res) => {
+  const today = todayISO();
+
+  const existingWorkouts = db.prepare('SELECT COUNT(*) as c FROM workout_plans').get().c;
+  if (existingWorkouts === 0) {
+    db.prepare(`
+      INSERT INTO workout_plans (title, sport, day_of_week, duration_min, intensity, exercises_json, ai_generated)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'Treino A — Inferiores & Core',
+      'Musculação',
+      'Segunda / Quinta',
+      50,
+      'Moderada-Alta',
+      JSON.stringify([
+        { name: 'Agachamento Livre', sets: '4', reps: '10', rest: '90s', notes: 'Foco em amplitude e postura' },
+        { name: 'Leg Press 45°', sets: '3', reps: '12', rest: '75s', notes: 'Controle na descida' },
+        { name: 'Stiff com Halteres', sets: '3', reps: '12', rest: '75s', notes: 'Coluna neutra' },
+        { name: 'Prancha Isométrica', sets: '3', reps: '45s', rest: '45s', notes: 'Abdômen firme' },
+      ]),
+      1
+    );
+
+    db.prepare(`
+      INSERT INTO workout_plans (title, sport, day_of_week, duration_min, intensity, exercises_json, ai_generated)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'Corrida Leve — Base Aeróbica',
+      'Corrida',
+      'Quarta / Sábado',
+      35,
+      'Leve-Moderada',
+      JSON.stringify([
+        { name: 'Aquecimento caminhada + mobilidade', sets: '1', reps: '5 min', rest: '-', notes: 'Tornozelos e quadris' },
+        { name: 'Trote contínuo Zona 2', sets: '1', reps: '25 min', rest: '-', notes: 'Ritmo confortável conversando' },
+        { name: 'Desaquecimento + alongamento', sets: '1', reps: '5 min', rest: '-', notes: 'Panturrilha e posterior' },
+      ]),
+      1
+    );
+
+    db.prepare(`
+      INSERT INTO workout_logs (title, sport, date, duration_min, feeling, notes)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('Treino A — Inferiores & Core', 'Musculação', addDaysISO(today, -2), 48, 4, 'Consegui subir 5kg no agachamento!');
+  }
+
+  const existingMeals = db.prepare('SELECT COUNT(*) as c FROM meal_plan').get().c;
+  if (existingMeals === 0) {
+    const insertPlan = db.prepare('INSERT INTO meal_plan (meal_type, title, items, calories, protein_g, notes) VALUES (?, ?, ?, ?, ?, ?)');
+    insertPlan.run('cafe', 'Café da Manhã Proteico', '2 ovos mexidos, 2 fatias de pão integral, 1 fruta (mamão ou banana) e café sem açúcar', 420, 22, 'Energia estável para a manhã');
+    insertPlan.run('almoco', 'Almoço Equilibrado', '130g de frango ou peixe grelhado, 4 colheres de arroz, 1 concha de feijão e salada variada com azeite', 580, 42, 'Metade do prato de vegetais');
+    insertPlan.run('lanche', 'Lanche da Tarde', '1 pote de iogurte natural com aveia, chia e frutas vermelhas', 290, 16, 'Evita fome exagerada à noite');
+    insertPlan.run('jantar', 'Jantar Leve', 'Omelete de 2 ovos com espinafre e queijo branco + salada de folhas e tomate', 440, 32, 'Digestão leve antes de dormir');
+  }
+
+  const existingSkincare = db.prepare('SELECT COUNT(*) as c FROM skincare_products').get().c;
+  if (existingSkincare === 0) {
+    const insertSkin = db.prepare(`
+      INSERT INTO skincare_products (name, brand, category, routine_period, step_order, price, start_date, run_out_date, estimated_duration_days, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insertSkin.run('Gel de Limpeza Suave', 'CeraVe', 'Limpeza', 'ambos', 1, 79.9, addDaysISO(today, -50), addDaysISO(today, 12), 62, 'Usar 1 pump manhã e noite');
+    insertSkin.run('Sérum Vitamina C 10%', 'Principia', 'Sérum', 'manha', 2, 59.0, addDaysISO(today, -40), addDaysISO(today, 5), 45, 'Aplicar antes do protetor solar');
+    insertSkin.run('Protetor Solar FPS 60 Toque Seco', 'La Roche-Posay', 'Protetor Solar', 'manha', 3, 94.9, addDaysISO(today, -20), addDaysISO(today, 25), 45, 'Reaplicar ao meio-dia');
+    insertSkin.run('Hidratante Reparador', 'Creamy', 'Hidratante', 'noite', 2, 64.9, addDaysISO(today, -35), addDaysISO(today, 18), 53, 'Camada generosa à noite');
+  }
+
+  const existingMeds = db.prepare('SELECT COUNT(*) as c FROM medications').get().c;
+  if (existingMeds === 0) {
+    const insertMed = db.prepare(`
+      INSERT INTO medications (name, dosage, med_type, schedules_json, price, units_per_box, units_remaining, doses_per_day, start_date, run_out_date, estimated_duration_days, needs_prescription, pharmacy_notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insertMed.run('Vitamina D3', '2000 UI', 'suplemento', '["08:00"]', 42.5, 30, 6, 1, addDaysISO(today, -24), addDaysISO(today, 6), 30, 0, 'Tomar junto com o café da manhã');
+    insertMed.run('Magnésio Dimalato', '350 mg', 'suplemento', '["21:30"]', 68.0, 60, 22, 1, addDaysISO(today, -38), addDaysISO(today, 22), 60, 0, 'Ajuda na recuperação muscular e sono');
+    insertMed.run('Ômega 3 EPA/DHA', '1000 mg', 'suplemento', '["12:30", "20:00"]', 89.9, 60, 14, 2, addDaysISO(today, -23), addDaysISO(today, 7), 30, 0, 'Tomar com refeições principais');
+  }
+
+  res.json({ ok: true });
+});
+
+// ==========================================
+// DASHBOARD (HOJE)
+// ==========================================
+
+app.get('/api/dashboard', (_req, res) => {
+  const today = todayISO();
+  const userName = getSetting('user_name', '');
+  const fitnessProfile = JSON.parse(getSetting('fitness_profile', '{}') || '{}');
+  const nutritionProfile = JSON.parse(getSetting('nutrition_profile', '{}') || '{}');
+
+  // Fitness stats
+  const allLogs = db.prepare('SELECT * FROM workout_logs ORDER BY date DESC, id DESC LIMIT 60').all();
+  const sevenDaysAgo = addDaysISO(today, -6);
+  const workoutsThisWeek = allLogs.filter((l) => l.date >= sevenDaysAgo).length;
+  const workedOutToday = allLogs.some((l) => l.date === today);
+  const daysSinceLast = allLogs.length ? -daysUntil(allLogs[0].date) : null;
+  const streakDays = computeStreak(allLogs.map((l) => l.date));
+  const activePlans = db.prepare('SELECT * FROM workout_plans WHERE active = 1 ORDER BY id DESC LIMIT 4').all().map((p) => ({
+    ...p,
+    exercises: JSON.parse(p.exercises_json || '[]'),
+  }));
+
+  // Nutrition stats
+  const todayMeals = db.prepare('SELECT * FROM meal_logs WHERE date = ? ORDER BY id ASC').all(today);
+  const waterRow = db.prepare('SELECT ml FROM water_logs WHERE date = ?').get(today);
+  const waterMl = waterRow ? waterRow.ml : 0;
+  const caloriesToday = todayMeals.reduce((sum, m) => sum + (Number(m.calories) || 0), 0);
+  const proteinToday = todayMeals.reduce((sum, m) => sum + (Number(m.protein_g) || 0), 0);
+
+  // Skincare stats
+  const skinRaw = db.prepare('SELECT * FROM skincare_products WHERE active = 1 ORDER BY step_order ASC, id ASC').all();
+  const skinProducts = skinRaw.map(enrichInventoryItem);
+  const skinCheckins = db.prepare('SELECT product_id, period FROM skincare_checkins WHERE date = ?').all(today);
+  const checkedMorningIds = skinCheckins.filter((c) => c.period === 'manha').map((c) => c.product_id);
+  const checkedNightIds = skinCheckins.filter((c) => c.period === 'noite').map((c) => c.product_id);
+
+  // Medications stats
+  const medsRaw = db.prepare('SELECT * FROM medications WHERE active = 1 ORDER BY run_out_date ASC').all();
+  const meds = medsRaw.map((m) => ({
+    ...enrichInventoryItem(m),
+    schedules: JSON.parse(m.schedules_json || '["08:00"]'),
+  }));
+  const medCheckins = db.prepare('SELECT medication_id, schedule_time FROM medication_checkins WHERE date = ?').all(today);
+  const takenSet = new Set(medCheckins.map((c) => `${c.medication_id}:${c.schedule_time}`));
+
+  const todayDoses = [];
+  for (const m of meds) {
+    if (m.med_type === 'sos') continue;
+    for (const time of m.schedules) {
+      todayDoses.push({
+        medication_id: m.id,
+        name: m.name,
+        dosage: m.dosage,
+        time,
+        taken: takenSet.has(`${m.id}:${time}`),
+        days_left: m.days_left,
+        units_remaining: m.units_remaining,
+      });
+    }
+  }
+  todayDoses.sort((a, b) => a.time.localeCompare(b.time));
+
+  // Combined Restock Alerts (ending within 30 days)
+  const restockAlerts = [
+    ...skinProducts
+      .filter((p) => p.days_left <= 30)
+      .map((p) => ({
+        id: p.id,
+        item_type: 'skincare',
+        name: p.name,
+        subtitle: p.brand || p.category,
+        price: Number(p.price) || 0,
+        run_out_date: p.run_out_date,
+        days_left: p.days_left,
+        status: p.status,
+        needs_prescription: false,
+      })),
+    ...meds
+      .filter((m) => m.days_left <= 30)
+      .map((m) => ({
+        id: m.id,
+        item_type: 'medication',
+        name: m.name,
+        subtitle: m.dosage || m.med_type,
+        price: Number(m.price) || 0,
+        run_out_date: m.run_out_date,
+        days_left: m.days_left,
+        status: m.status,
+        needs_prescription: Boolean(m.needs_prescription),
+      })),
+  ].sort((a, b) => a.days_left - b.days_left);
+
+  const totalRestockCost30d = Number(restockAlerts.reduce((s, i) => s + i.price, 0).toFixed(2));
+  const skinRestockCost30d = Number(
+    restockAlerts.filter((i) => i.item_type === 'skincare').reduce((s, i) => s + i.price, 0).toFixed(2)
+  );
+  const medRestockCost30d = Number(
+    restockAlerts.filter((i) => i.item_type === 'medication').reduce((s, i) => s + i.price, 0).toFixed(2)
+  );
+
+  const hasAnyData =
+    activePlans.length > 0 ||
+    allLogs.length > 0 ||
+    skinProducts.length > 0 ||
+    meds.length > 0 ||
+    todayMeals.length > 0;
+
+  res.json({
+    today,
+    user_name: userName,
+    has_api_key: Boolean(getGeminiApiKey()),
+    has_any_data: hasAnyData,
+    fitness: {
+      workouts_this_week: workoutsThisWeek,
+      target_per_week: Number(fitnessProfile.daysPerWeek) || 4,
+      streak_days: streakDays,
+      days_since_last: daysSinceLast,
+      worked_out_today: workedOutToday,
+      plans: activePlans,
+      last_log: allLogs[0] || null,
+    },
+    nutrition: {
+      water_ml: waterMl,
+      water_target_ml: Number(nutritionProfile.waterTargetMl) || 2500,
+      calories_today: caloriesToday,
+      calories_target: Number(nutritionProfile.caloriesTarget) || 2000,
+      protein_today: proteinToday,
+      protein_target: Number(nutritionProfile.proteinTarget) || 120,
+      meals_today_count: todayMeals.length,
+    },
+    skincare: {
+      morning: skinProducts.filter((p) => p.routine_period === 'manha' || p.routine_period === 'ambos'),
+      night: skinProducts.filter((p) => p.routine_period === 'noite' || p.routine_period === 'ambos'),
+      checked_morning_ids: checkedMorningIds,
+      checked_night_ids: checkedNightIds,
+      restock_cost_30d: skinRestockCost30d,
+    },
+    medications: {
+      today_doses: todayDoses,
+      restock_cost_30d: medRestockCost30d,
+    },
+    restock_alerts: restockAlerts,
+    total_restock_cost_30d: totalRestockCost30d,
+  });
+});
+
+// ==========================================
+// FITNESS / TREINOS
+// ==========================================
+
+app.get('/api/fitness/overview', (_req, res) => {
+  const today = todayISO();
+  const plans = db
+    .prepare('SELECT * FROM workout_plans WHERE active = 1 ORDER BY id DESC')
+    .all()
+    .map((p) => ({ ...p, exercises: JSON.parse(p.exercises_json || '[]') }));
+  const logs = db.prepare('SELECT * FROM workout_logs ORDER BY date DESC, id DESC LIMIT 40').all();
+  const metrics = db.prepare('SELECT * FROM fitness_metrics ORDER BY date DESC, id DESC LIMIT 30').all();
+  const profile = JSON.parse(getSetting('fitness_profile', '{}') || '{}');
+
+  const sevenDaysAgo = addDaysISO(today, -6);
+  const workoutsThisWeek = logs.filter((l) => l.date >= sevenDaysAgo).length;
+  const daysSinceLast = logs.length ? -daysUntil(logs[0].date) : null;
+  const streakDays = computeStreak(logs.map((l) => l.date));
+
+  res.json({
+    profile,
+    plans,
+    logs,
+    metrics,
+    stats: {
+      workouts_this_week: workoutsThisWeek,
+      target_per_week: Number(profile.daysPerWeek) || 4,
+      streak_days: streakDays,
+      days_since_last: daysSinceLast,
+      total_workouts: logs.length,
+    },
+  });
+});
+
+app.post('/api/fitness/plans', (req, res) => {
+  const { title, sport, day_of_week, duration_min, intensity, exercises, ai_generated } = req.body || {};
+  if (!title || !title.trim()) {
+    return res.status(400).json({ error: 'Título do treino é obrigatório.' });
+  }
+  const info = db
+    .prepare(`
+      INSERT INTO workout_plans (title, sport, day_of_week, duration_min, intensity, exercises_json, ai_generated)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      title.trim(),
+      (sport || 'Musculação').trim(),
+      (day_of_week || 'Flexível').trim(),
+      Number(duration_min) || 45,
+      (intensity || 'Moderada').trim(),
+      JSON.stringify(Array.isArray(exercises) ? exercises : []),
+      ai_generated ? 1 : 0
+    );
+
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.delete('/api/fitness/plans/:id', (req, res) => {
+  db.prepare('DELETE FROM workout_plans WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/fitness/logs', (req, res) => {
+  const { plan_id, title, sport, date, duration_min, feeling, notes } = req.body || {};
+  if (!title || !title.trim()) {
+    return res.status(400).json({ error: 'Informe o nome do treino realizado.' });
+  }
+  const info = db
+    .prepare(`
+      INSERT INTO workout_logs (plan_id, title, sport, date, duration_min, feeling, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      plan_id ? Number(plan_id) : null,
+      title.trim(),
+      (sport || 'Musculação').trim(),
+      date || todayISO(),
+      Number(duration_min) || 45,
+      Math.max(1, Math.min(5, Number(feeling) || 4)),
+      (notes || '').trim()
+    );
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.delete('/api/fitness/logs/:id', (req, res) => {
+  db.prepare('DELETE FROM workout_logs WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/fitness/metrics', (req, res) => {
+  const { date, metric_type, label, value, unit, notes } = req.body || {};
+  if (!label || value === undefined || value === '' || Number.isNaN(Number(value))) {
+    return res.status(400).json({ error: 'Informe a métrica e o valor numérico.' });
+  }
+  const info = db
+    .prepare(`
+      INSERT INTO fitness_metrics (date, metric_type, label, value, unit, notes)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      date || todayISO(),
+      (metric_type || 'custom').trim(),
+      label.trim(),
+      Number(value),
+      (unit || 'kg').trim(),
+      (notes || '').trim()
+    );
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.delete('/api/fitness/metrics/:id', (req, res) => {
+  db.prepare('DELETE FROM fitness_metrics WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Trainer AI endpoints
+app.get('/api/ai/trainer/messages', (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, role, content, metadata_json, created_at FROM ai_messages WHERE assistant = ? ORDER BY id ASC LIMIT 60')
+    .all('trainer')
+    .map((r) => ({
+      ...r,
+      metadata: r.metadata_json ? JSON.parse(r.metadata_json) : null,
+    }));
+  res.json({ messages: rows });
+});
+
+app.delete('/api/ai/trainer/messages', (_req, res) => {
+  db.prepare('DELETE FROM ai_messages WHERE assistant = ?').run('trainer');
+  res.json({ ok: true });
+});
+
+app.post('/api/ai/trainer/chat', async (req, res) => {
+  const { message } = req.body || {};
+  if (!message || !message.trim()) {
+    return res.status(400).json({ error: 'Escreva uma mensagem.' });
+  }
+  try {
+    const ctx = buildTrainerContext();
+    const history = db
+      .prepare('SELECT role, content FROM ai_messages WHERE assistant = ? ORDER BY id DESC LIMIT 12')
+      .all('trainer')
+      .reverse();
+
+    const messages = [...history, { role: 'user', content: message.trim() }];
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages,
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run('trainer', 'user', message.trim());
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('trainer', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/trainer/checkin', async (_req, res) => {
+  try {
+    const ctx = buildTrainerContext();
+    const prompt = `Faça um check-in ativo comigo agora como meu personal trainer!
+Analise quantos dias faz desde meu último treino, quantos treinos fiz nos últimos 7 dias comparado à minha meta semanal, me cobre de forma motivadora e faça 2 perguntas diretas sobre minha evolução física, energia e foco de hoje.`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'trainer',
+      'user',
+      'Fazer check-in de cobrança e evolução'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('trainer', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/trainer/generate-workout', async (req, res) => {
+  const focus = (req.body?.focus || '').trim();
+  try {
+    const ctx = buildTrainerContext();
+    const prompt = `Sugira um treino completo e personalizado para mim${focus ? ` com foco em: "${focus}"` : ' considerando meu perfil e histórico recente'}.
+Retorne APENAS um JSON válido no formato exato abaixo (sem texto fora do JSON):
+{
+  "summary": "Explicação curta e motivadora em português do porquê esse treino faz sentido hoje e uma pergunta sobre evolução.",
+  "plan": {
+    "title": "Nome claro do treino",
+    "sport": "Musculação ou Corrida ou Funcional etc",
+    "day_of_week": "Ex: Terça / Sexta ou Hoje",
+    "duration_min": 45,
+    "intensity": "Moderada",
+    "exercises": [
+      { "name": "Nome do exercício", "sets": "3", "reps": "12", "rest": "60s", "notes": "Dica técnica curta" }
+    ]
+  }
+}`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+      responseMimeType: 'application/json',
+    });
+
+    const parsed = parseJsonBlock(text);
+    const summaryText = parsed.summary || 'Preparei este treino personalizado para você!';
+    const plan = parsed.plan || null;
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'trainer',
+      'user',
+      focus ? `Gerar treino focado em: ${focus}` : 'Sugerir um treino personalizado para hoje'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content, metadata_json) VALUES (?, ?, ?, ?)')
+      .run('trainer', 'model', summaryText, plan ? JSON.stringify({ workout_plan: plan }) : null);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: summaryText, plan });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// NUTRITION / NUTRICIONISTA
+// ==========================================
+
+app.get('/api/nutrition/summary', (req, res) => {
+  const date = req.query.date || todayISO();
+  const profile = JSON.parse(getSetting('nutrition_profile', '{}') || '{}');
+  const meals = db.prepare('SELECT * FROM meal_logs WHERE date = ? ORDER BY id ASC').all(date);
+  const mealPlan = db.prepare('SELECT * FROM meal_plan ORDER BY id ASC').all();
+  const waterRow = db.prepare('SELECT ml FROM water_logs WHERE date = ?').get(date);
+  const waterMl = waterRow ? waterRow.ml : 0;
+
+  res.json({
+    date,
+    profile,
+    meals,
+    meal_plan: mealPlan,
+    water_ml: waterMl,
+    totals: {
+      calories: meals.reduce((s, m) => s + (Number(m.calories) || 0), 0),
+      protein_g: meals.reduce((s, m) => s + (Number(m.protein_g) || 0), 0),
+    },
+  });
+});
+
+app.post('/api/nutrition/meals', (req, res) => {
+  const { date, meal_type, description, calories, protein_g, adherence } = req.body || {};
+  if (!description || !description.trim()) {
+    return res.status(400).json({ error: 'Descreva a refeição.' });
+  }
+  const info = db
+    .prepare(`
+      INSERT INTO meal_logs (date, meal_type, description, calories, protein_g, adherence)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      date || todayISO(),
+      meal_type || 'almoco',
+      description.trim(),
+      Number(calories) || 0,
+      Number(protein_g) || 0,
+      adherence || 'ok'
+    );
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.delete('/api/nutrition/meals/:id', (req, res) => {
+  db.prepare('DELETE FROM meal_logs WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/nutrition/water', (req, res) => {
+  const date = req.body?.date || todayISO();
+  const row = db.prepare('SELECT ml FROM water_logs WHERE date = ?').get(date);
+  let nextMl = row ? row.ml : 0;
+  if (typeof req.body?.ml === 'number') {
+    nextMl = Math.max(0, req.body.ml);
+  } else if (typeof req.body?.delta_ml === 'number') {
+    nextMl = Math.max(0, nextMl + req.body.delta_ml);
+  }
+  db.prepare('INSERT INTO water_logs (date, ml) VALUES (?, ?) ON CONFLICT(date) DO UPDATE SET ml = excluded.ml').run(
+    date,
+    nextMl
+  );
+  res.json({ ok: true, date, ml: nextMl });
+});
+
+app.post('/api/nutrition/plan', (req, res) => {
+  const { meal_type, title, items, calories, protein_g, notes } = req.body || {};
+  if (!title || !items) {
+    return res.status(400).json({ error: 'Título e alimentos são obrigatórios.' });
+  }
+  const info = db
+    .prepare('INSERT INTO meal_plan (meal_type, title, items, calories, protein_g, notes) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(meal_type || 'almoco', title.trim(), items.trim(), Number(calories) || 0, Number(protein_g) || 0, (notes || '').trim());
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.post('/api/nutrition/plan/replace', (req, res) => {
+  const { meals } = req.body || {};
+  if (!Array.isArray(meals) || !meals.length) {
+    return res.status(400).json({ error: 'Lista de refeições inválida.' });
+  }
+  db.prepare('DELETE FROM meal_plan').run();
+  const stmt = db.prepare('INSERT INTO meal_plan (meal_type, title, items, calories, protein_g, notes) VALUES (?, ?, ?, ?, ?, ?)');
+  for (const m of meals) {
+    stmt.run(
+      m.meal_type || 'almoco',
+      (m.title || 'Refeição').trim(),
+      (m.items || '').trim(),
+      Number(m.calories) || 0,
+      Number(m.protein_g) || 0,
+      (m.notes || '').trim()
+    );
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/nutrition/plan/:id', (req, res) => {
+  db.prepare('DELETE FROM meal_plan WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Nutritionist AI endpoints
+app.get('/api/ai/nutritionist/messages', (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, role, content, metadata_json, created_at FROM ai_messages WHERE assistant = ? ORDER BY id ASC LIMIT 60')
+    .all('nutritionist')
+    .map((r) => ({
+      ...r,
+      metadata: r.metadata_json ? JSON.parse(r.metadata_json) : null,
+    }));
+  res.json({ messages: rows });
+});
+
+app.delete('/api/ai/nutritionist/messages', (_req, res) => {
+  db.prepare('DELETE FROM ai_messages WHERE assistant = ?').run('nutritionist');
+  res.json({ ok: true });
+});
+
+app.post('/api/ai/nutritionist/chat', async (req, res) => {
+  const { message } = req.body || {};
+  if (!message || !message.trim()) {
+    return res.status(400).json({ error: 'Escreva uma mensagem.' });
+  }
+  try {
+    const ctx = buildNutritionContext();
+    const history = db
+      .prepare('SELECT role, content FROM ai_messages WHERE assistant = ? ORDER BY id DESC LIMIT 12')
+      .all('nutritionist')
+      .reverse();
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [...history, { role: 'user', content: message.trim() }],
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run('nutritionist', 'user', message.trim());
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('nutritionist', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/nutritionist/review-day', async (_req, res) => {
+  try {
+    const ctx = buildNutritionContext();
+    const prompt = `Analise minha alimentação e hidratação registradas hoje. Me diga o que está ótimo, o que está faltando (proteína, fibras, água, energia) e sugira ajustes práticos para as próximas refeições.`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'nutritionist',
+      'user',
+      'Avaliar minha alimentação de hoje'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('nutritionist', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/nutritionist/generate-plan', async (req, res) => {
+  const preference = (req.body?.preference || '').trim();
+  try {
+    const ctx = buildNutritionContext();
+    const prompt = `Monte um cardápio diário completo e prático (Café da Manhã, Almoço, Lanche da Tarde e Jantar) alinhado ao meu perfil nutricional${preference ? ` e pedido específico: "${preference}"` : ''}.
+Retorne APENAS um JSON válido no formato exato abaixo:
+{
+  "summary": "Explicação acolhedora e prática em português sobre esse cardápio e dicas de preparo.",
+  "meals": [
+    { "meal_type": "cafe", "title": "Café da Manhã", "items": "Alimentos e porções práticas", "calories": 420, "protein_g": 24, "notes": "Dica rápida" },
+    { "meal_type": "almoco", "title": "Almoço", "items": "...", "calories": 600, "protein_g": 42, "notes": "..." },
+    { "meal_type": "lanche", "title": "Lanche da Tarde", "items": "...", "calories": 280, "protein_g": 18, "notes": "..." },
+    { "meal_type": "jantar", "title": "Jantar", "items": "...", "calories": 480, "protein_g": 34, "notes": "..." }
+  ]
+}`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+      responseMimeType: 'application/json',
+    });
+
+    const parsed = parseJsonBlock(text);
+    const summaryText = parsed.summary || 'Montei um cardápio diário personalizado para você!';
+    const meals = Array.isArray(parsed.meals) ? parsed.meals : null;
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'nutritionist',
+      'user',
+      preference ? `Montar cardápio: ${preference}` : 'Montar meu cardápio diário personalizado'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content, metadata_json) VALUES (?, ?, ?, ?)')
+      .run('nutritionist', 'model', summaryText, meals ? JSON.stringify({ meal_plan: meals }) : null);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: summaryText, meals });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// SKINCARE
+// ==========================================
+
+app.get('/api/skincare', (_req, res) => {
+  const today = todayISO();
+  const rows = db
+    .prepare('SELECT * FROM skincare_products WHERE active = 1 ORDER BY run_out_date ASC, step_order ASC')
+    .all();
+  const products = rows.map(enrichInventoryItem);
+  const checkins = db.prepare('SELECT product_id, period FROM skincare_checkins WHERE date = ?').all(today);
+  const history = db
+    .prepare('SELECT * FROM restock_history WHERE item_type = ? ORDER BY purchased_at DESC, id DESC LIMIT 12')
+    .all('skincare');
+
+  const restock30d = products.filter((p) => p.days_left <= 30);
+  const restockCost30d = Number(restock30d.reduce((s, p) => s + (Number(p.price) || 0), 0).toFixed(2));
+  const totalCatalogValue = Number(products.reduce((s, p) => s + (Number(p.price) || 0), 0).toFixed(2));
+  const estimatedMonthlyCost = Number(products.reduce((s, p) => s + (Number(p.monthly_cost) || 0), 0).toFixed(2));
+
+  res.json({
+    today,
+    products,
+    checked_morning_ids: checkins.filter((c) => c.period === 'manha').map((c) => c.product_id),
+    checked_night_ids: checkins.filter((c) => c.period === 'noite').map((c) => c.product_id),
+    summary: {
+      total_products: products.length,
+      ending_soon_count: products.filter((p) => p.days_left <= 21).length,
+      restock_cost_30d: restockCost30d,
+      total_catalog_value: totalCatalogValue,
+      estimated_monthly_cost: estimatedMonthlyCost,
+    },
+    history,
+  });
+});
+
+app.post('/api/skincare', (req, res) => {
+  const {
+    name,
+    brand,
+    category,
+    routine_period,
+    step_order,
+    price,
+    start_date,
+    run_out_date,
+    estimated_duration_days,
+    store_url,
+    notes,
+  } = req.body || {};
+
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: 'Nome do produto é obrigatório.' });
+  }
+
+  const startDate = start_date || todayISO();
+  const durationDays = Number(estimated_duration_days) || 60;
+  const runOutDate = run_out_date || addDaysISO(startDate, durationDays);
+  const computedDuration = Math.max(
+    1,
+    Math.round((new Date(`${runOutDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / 86400000) || durationDays
+  );
+
+  const info = db
+    .prepare(`
+      INSERT INTO skincare_products
+      (name, brand, category, routine_period, step_order, price, start_date, run_out_date, estimated_duration_days, store_url, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      name.trim(),
+      (brand || '').trim(),
+      (category || 'Sérum').trim(),
+      routine_period || 'ambos',
+      Number(step_order) || 1,
+      Number(price) || 0,
+      startDate,
+      runOutDate,
+      computedDuration,
+      (store_url || '').trim(),
+      (notes || '').trim()
+    );
+
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.put('/api/skincare/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM skincare_products WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Produto não encontrado.' });
+
+  const b = req.body || {};
+  const startDate = b.start_date || existing.start_date;
+  const runOutDate = b.run_out_date || existing.run_out_date;
+  const computedDuration =
+    Number(b.estimated_duration_days) ||
+    Math.max(1, Math.round((new Date(`${runOutDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / 86400000)) ||
+    existing.estimated_duration_days;
+
+  db.prepare(`
+    UPDATE skincare_products SET
+      name = ?, brand = ?, category = ?, routine_period = ?, step_order = ?,
+      price = ?, start_date = ?, run_out_date = ?, estimated_duration_days = ?, store_url = ?, notes = ?
+    WHERE id = ?
+  `).run(
+    (b.name ?? existing.name).trim(),
+    (b.brand ?? existing.brand).trim(),
+    (b.category ?? existing.category).trim(),
+    b.routine_period ?? existing.routine_period,
+    Number(b.step_order ?? existing.step_order) || 1,
+    Number(b.price ?? existing.price) || 0,
+    startDate,
+    runOutDate,
+    computedDuration,
+    (b.store_url ?? existing.store_url).trim(),
+    (b.notes ?? existing.notes).trim(),
+    id
+  );
+
+  res.json({ ok: true });
+});
+
+app.post('/api/skincare/:id/restock', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM skincare_products WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Produto não encontrado.' });
+
+  const today = todayISO();
+  const nextPrice = req.body?.price !== undefined ? Number(req.body.price) : Number(existing.price);
+  const duration = Number(req.body?.estimated_duration_days) || Number(existing.estimated_duration_days) || 60;
+  const nextRunOut = req.body?.run_out_date || addDaysISO(today, duration);
+
+  db.prepare(`
+    UPDATE skincare_products
+    SET price = ?, start_date = ?, run_out_date = ?, estimated_duration_days = ?
+    WHERE id = ?
+  `).run(nextPrice, today, nextRunOut, duration, id);
+
+  db.prepare(`
+    INSERT INTO restock_history (item_type, item_id, item_name, price, purchased_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run('skincare', id, existing.name, nextPrice, today);
+
+  res.json({ ok: true, run_out_date: nextRunOut });
+});
+
+app.delete('/api/skincare/:id', (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM skincare_checkins WHERE product_id = ?').run(id);
+  db.prepare('DELETE FROM skincare_products WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+app.post('/api/skincare/checkin', (req, res) => {
+  const { date, product_id, period } = req.body || {};
+  const d = date || todayISO();
+  const pid = Number(product_id);
+  const p = period === 'noite' ? 'noite' : 'manha';
+
+  const existing = db
+    .prepare('SELECT id FROM skincare_checkins WHERE date = ? AND product_id = ? AND period = ?')
+    .get(d, pid, p);
+
+  if (existing) {
+    db.prepare('DELETE FROM skincare_checkins WHERE id = ?').run(existing.id);
+    res.json({ checked: false });
+  } else {
+    db.prepare('INSERT INTO skincare_checkins (date, product_id, period) VALUES (?, ?, ?)').run(d, pid, p);
+    res.json({ checked: true });
+  }
+});
+
+// ==========================================
+// MEDICATIONS / REMÉDIOS
+// ==========================================
+
+app.get('/api/medications', (_req, res) => {
+  const today = todayISO();
+  const rows = db.prepare('SELECT * FROM medications WHERE active = 1 ORDER BY run_out_date ASC, name ASC').all();
+  const medications = rows.map((m) => ({
+    ...enrichInventoryItem(m),
+    schedules: JSON.parse(m.schedules_json || '["08:00"]'),
+  }));
+  const checkins = db.prepare('SELECT medication_id, schedule_time FROM medication_checkins WHERE date = ?').all(today);
+  const history = db
+    .prepare('SELECT * FROM restock_history WHERE item_type = ? ORDER BY purchased_at DESC, id DESC LIMIT 12')
+    .all('medication');
+
+  const restock30d = medications.filter((m) => m.days_left <= 30);
+  const restockCost30d = Number(restock30d.reduce((s, m) => s + (Number(m.price) || 0), 0).toFixed(2));
+  const totalCatalogValue = Number(medications.reduce((s, m) => s + (Number(m.price) || 0), 0).toFixed(2));
+  const estimatedMonthlyCost = Number(medications.reduce((s, m) => s + (Number(m.monthly_cost) || 0), 0).toFixed(2));
+
+  res.json({
+    today,
+    medications,
+    checkins,
+    summary: {
+      total_medications: medications.length,
+      ending_soon_count: medications.filter((m) => m.days_left <= 21).length,
+      restock_cost_30d: restockCost30d,
+      total_catalog_value: totalCatalogValue,
+      estimated_monthly_cost: estimatedMonthlyCost,
+    },
+    history,
+  });
+});
+
+app.post('/api/medications', (req, res) => {
+  const {
+    name,
+    dosage,
+    med_type,
+    schedules,
+    price,
+    units_per_box,
+    units_remaining,
+    doses_per_day,
+    start_date,
+    run_out_date,
+    estimated_duration_days,
+    needs_prescription,
+    pharmacy_notes,
+  } = req.body || {};
+
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: 'Nome do remédio é obrigatório.' });
+  }
+
+  const startDate = start_date || todayISO();
+  const scheduleList = Array.isArray(schedules) && schedules.length
+    ? schedules.filter(Boolean)
+    : typeof schedules === 'string' && schedules.trim()
+      ? schedules.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['08:00'];
+
+  const perBox = Number(units_per_box) || 30;
+  const remaining = units_remaining !== undefined && units_remaining !== '' ? Number(units_remaining) : perBox;
+  const perDay = Number(doses_per_day) || Math.max(1, scheduleList.length);
+  const autoDuration = Math.max(1, Math.round(perBox / Math.max(0.25, perDay)));
+  const durationDays = Number(estimated_duration_days) || autoDuration;
+
+  const computedRunOut =
+    run_out_date || addDaysISO(todayISO(), Math.max(0, Math.floor(remaining / Math.max(0.25, perDay))));
+
+  const info = db
+    .prepare(`
+      INSERT INTO medications
+      (name, dosage, med_type, schedules_json, price, units_per_box, units_remaining, doses_per_day, start_date, run_out_date, estimated_duration_days, needs_prescription, pharmacy_notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      name.trim(),
+      (dosage || '').trim(),
+      med_type || 'continuo',
+      JSON.stringify(scheduleList),
+      Number(price) || 0,
+      perBox,
+      remaining,
+      perDay,
+      startDate,
+      computedRunOut,
+      durationDays,
+      needs_prescription ? 1 : 0,
+      (pharmacy_notes || '').trim()
+    );
+
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.put('/api/medications/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM medications WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Medicamento não encontrado.' });
+
+  const b = req.body || {};
+  const scheduleList = Array.isArray(b.schedules)
+    ? b.schedules.filter(Boolean)
+    : typeof b.schedules === 'string'
+      ? b.schedules.split(',').map((s) => s.trim()).filter(Boolean)
+      : JSON.parse(existing.schedules_json || '["08:00"]');
+
+  const perBox = Number(b.units_per_box ?? existing.units_per_box) || 30;
+  const remaining = b.units_remaining !== undefined ? Number(b.units_remaining) : existing.units_remaining;
+  const perDay = Number(b.doses_per_day ?? existing.doses_per_day) || 1;
+  const runOutDate = b.run_out_date || existing.run_out_date;
+  const durationDays = Number(b.estimated_duration_days ?? existing.estimated_duration_days) || Math.max(1, Math.round(perBox / Math.max(0.25, perDay)));
+
+  db.prepare(`
+    UPDATE medications SET
+      name = ?, dosage = ?, med_type = ?, schedules_json = ?, price = ?,
+      units_per_box = ?, units_remaining = ?, doses_per_day = ?,
+      start_date = ?, run_out_date = ?, estimated_duration_days = ?,
+      needs_prescription = ?, pharmacy_notes = ?
+    WHERE id = ?
+  `).run(
+    (b.name ?? existing.name).trim(),
+    (b.dosage ?? existing.dosage).trim(),
+    b.med_type ?? existing.med_type,
+    JSON.stringify(scheduleList.length ? scheduleList : ['08:00']),
+    Number(b.price ?? existing.price) || 0,
+    perBox,
+    remaining,
+    perDay,
+    b.start_date || existing.start_date,
+    runOutDate,
+    durationDays,
+    b.needs_prescription !== undefined ? (b.needs_prescription ? 1 : 0) : existing.needs_prescription,
+    (b.pharmacy_notes ?? existing.pharmacy_notes).trim(),
+    id
+  );
+
+  res.json({ ok: true });
+});
+
+app.post('/api/medications/:id/restock', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM medications WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Medicamento não encontrado.' });
+
+  const today = todayISO();
+  const nextPrice = req.body?.price !== undefined ? Number(req.body.price) : Number(existing.price);
+  const perBox = Number(req.body?.units_per_box) || Number(existing.units_per_box) || 30;
+  const perDay = Number(existing.doses_per_day) || 1;
+  const duration = Number(req.body?.estimated_duration_days) || Math.max(1, Math.round(perBox / Math.max(0.25, perDay)));
+  const nextRunOut = req.body?.run_out_date || addDaysISO(today, duration);
+
+  db.prepare(`
+    UPDATE medications
+    SET price = ?, units_per_box = ?, units_remaining = ?, start_date = ?, run_out_date = ?, estimated_duration_days = ?
+    WHERE id = ?
+  `).run(nextPrice, perBox, perBox, today, nextRunOut, duration, id);
+
+  db.prepare(`
+    INSERT INTO restock_history (item_type, item_id, item_name, price, purchased_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run('medication', id, existing.name, nextPrice, today);
+
+  res.json({ ok: true, run_out_date: nextRunOut });
+});
+
+app.delete('/api/medications/:id', (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM medication_checkins WHERE medication_id = ?').run(id);
+  db.prepare('DELETE FROM medications WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+app.post('/api/medications/checkin', (req, res) => {
+  const { date, medication_id, schedule_time } = req.body || {};
+  const d = date || todayISO();
+  const mid = Number(medication_id);
+  const time = String(schedule_time || '08:00');
+
+  const med = db.prepare('SELECT * FROM medications WHERE id = ?').get(mid);
+  if (!med) return res.status(404).json({ error: 'Medicamento não encontrado.' });
+
+  const existing = db
+    .prepare('SELECT id FROM medication_checkins WHERE date = ? AND medication_id = ? AND schedule_time = ?')
+    .get(d, mid, time);
+
+  if (existing) {
+    db.prepare('DELETE FROM medication_checkins WHERE id = ?').run(existing.id);
+    const nextUnits = Math.min(med.units_per_box || 999, (Number(med.units_remaining) || 0) + 1);
+    db.prepare('UPDATE medications SET units_remaining = ? WHERE id = ?').run(nextUnits, mid);
+    res.json({ taken: false, units_remaining: nextUnits });
+  } else {
+    db.prepare('INSERT INTO medication_checkins (date, medication_id, schedule_time) VALUES (?, ?, ?)').run(d, mid, time);
+    const nextUnits = Math.max(0, (Number(med.units_remaining) || 0) - 1);
+    db.prepare('UPDATE medications SET units_remaining = ? WHERE id = ?').run(nextUnits, mid);
+    res.json({ taken: true, units_remaining: nextUnits });
+  }
+});
+
+// ==========================================
+// STATIC FRONTEND (PRODUCTION / DOCKER)
+// ==========================================
+
+if (fs.existsSync(DIST_DIR)) {
+  app.use(express.static(DIST_DIR));
+  app.get('/{*splat}', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(DIST_DIR, 'index.html'));
+  });
+}
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Vita server running on http://0.0.0.0:${PORT}`);
+});

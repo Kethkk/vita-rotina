@@ -1,0 +1,53 @@
+name: vita-rotina
+
+services:
+  vita:
+    image: ghcr.io/kethkk/vita-rotina:latest
+    container_name: vita-rotina
+    restart: unless-stopped
+    ports:
+      - target: 3080
+        published: "3080"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/vita-rotina/data
+        target: /data
+    environment:
+      - TZ=America/Sao_Paulo
+      - DATA_DIR=/data
+      - PORT=3080
+      # Opcional: voce tambem pode colar sua chave direto em Configuracoes dentro do app
+      - GEMINI_API_KEY=
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_us: Timezone (ex. America/Sao_Paulo)
+        - container: GEMINI_API_KEY
+          description:
+            en_us: Google Gemini API Key (opcional — tambem configuravel pela interface do app)
+      ports:
+        - container: "3080"
+          description:
+            en_us: WebUI Port
+      volumes:
+        - container: /data
+          description:
+            en_us: Banco de dados SQLite persistente do Vita
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: vita
+  title:
+    en_us: Vita — Rotina Pessoal
+  tagline:
+    en_us: Personal Trainer IA, Nutricionista IA, Skincare e Remedios
+  description:
+    en_us: App pessoal completo para organizar treinos com IA, nutricao, rotina de skincare e controle de remedios com precos e datas de reposicao.
+  icon: https://raw.githubusercontent.com/Kethkk/vita-rotina/main/public/icon.svg
+  port_map: "3080"
+  scheme: http
+  index: /

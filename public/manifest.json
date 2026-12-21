@@ -1,0 +1,18 @@
+{
+  "name": "Vita — Rotina Pessoal",
+  "short_name": "Vita",
+  "description": "Assistente pessoal de treinos, nutrição, skincare e remédios rodando no seu ZimaOS.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#C25938",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
