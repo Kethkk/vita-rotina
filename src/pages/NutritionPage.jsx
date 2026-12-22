@@ -12,7 +12,7 @@ import {
 import { apiFetch, MEAL_TYPE_LABELS, todayISO } from '../api.js';
 import AiChatPanel from '../components/AiChatPanel.jsx';
 
-export default function NutritionPage({ hasApiKey, onOpenSettings, onDashboardRefresh, showToast }) {
+export default function NutritionPage({ hasApiKey, geminiModel, onOpenSettings, onDashboardRefresh, showToast }) {
   const [subTab, setSubTab] = useState('diary');
   const [summary, setSummary] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -161,7 +161,13 @@ export default function NutritionPage({ hasApiKey, onOpenSettings, onDashboardRe
   const protPct = Math.min(100, Math.round((totals.protein_g / Math.max(1, profile.proteinTarget)) * 100));
 
   return (
-    <div style={{ '--module-accent': 'var(--accent-nutrition)', '--module-accent-soft': 'var(--accent-nutrition-soft)' }}>
+    <div
+      style={{
+        '--module-accent': 'var(--accent-nutrition)',
+        '--module-accent-soft': 'var(--accent-nutrition-soft)',
+        '--module-hero-bg': 'var(--hero-nutrition)',
+      }}
+    >
       <header className="page-header">
         <div>
           <div className="page-eyebrow">Alimentação & Hidratação</div>
@@ -404,6 +410,7 @@ export default function NutritionPage({ hasApiKey, onOpenSettings, onDashboardRe
             messages={messages}
             loading={aiLoading}
             hasApiKey={hasApiKey}
+            geminiModel={geminiModel}
             placeholder="Pergunte ideias de jantar leve, trocas saudáveis, lista de compras da semana..."
             quickActions={[
               { label: 'Montar cardápio do dia', icon: <Sparkles size={14} />, onClick: handleGeneratePlan },

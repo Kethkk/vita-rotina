@@ -4,8 +4,8 @@
   "description": "Assistente pessoal de treinos, nutrição, skincare e remédios rodando no seu ZimaOS.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FAF8F4",
-  "theme_color": "#C25938",
+  "background_color": "#FFFBF7",
+  "theme_color": "#F55442",
   "lang": "pt-BR",
   "icons": [
     {

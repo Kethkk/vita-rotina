@@ -210,7 +210,13 @@ export default function MedicationsPage({ onDashboardRefresh, showToast }) {
   });
 
   return (
-    <div style={{ '--module-accent': 'var(--accent-meds)', '--module-accent-soft': 'var(--accent-meds-soft)' }}>
+    <div
+      style={{
+        '--module-accent': 'var(--accent-meds)',
+        '--module-accent-soft': 'var(--accent-meds-soft)',
+        '--module-hero-bg': 'var(--hero-meds)',
+      }}
+    >
       <header className="page-header">
         <div>
           <div className="page-eyebrow">Saúde & Farmácia Pessoal</div>

@@ -9,14 +9,34 @@ import {
   Sparkles,
   Loader2,
   Wand2,
+  RefreshCw,
 } from 'lucide-react';
 import { apiFetch } from '../api.js';
+
+const PRESET_GEMINI_MODELS = [
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Recomendado · rápido e grátis)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Mais novo · excelente qualidade)' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Leve · grátis)' },
+  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Raciocínio avançado)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-4-argon', label: 'Gemini 4 Argon' },
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+  { id: 'gemini-helium', label: 'Gemini Helium' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+];
 
 export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showToast }) {
   const [settings, setSettings] = useState(null);
   const [userName, setUserName] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [model, setModel] = useState('gemini-2.5-flash');
+  const [model, setModel] = useState('gemini-3.5-flash-lite');
+  const [customMode, setCustomMode] = useState(false);
+  const [liveModels, setLiveModels] = useState([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
 
@@ -24,12 +44,43 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
     const res = await apiFetch('/api/settings');
     setSettings(res);
     setUserName(res.user_name || '');
-    setModel(res.gemini_model || 'gemini-2.5-flash');
+    const currentModel = res.gemini_model || 'gemini-3.5-flash-lite';
+    setModel(currentModel);
+    const inPresets = PRESET_GEMINI_MODELS.some((m) => m.id === currentModel);
+    setCustomMode(!inPresets);
   };
 
   useEffect(() => {
     load().catch((err) => showToast(err.message));
   }, []);
+
+  const allOptions = liveModels.length
+    ? liveModels.map((m) => ({ id: m.id, label: `${m.displayName} (${m.id})` }))
+    : PRESET_GEMINI_MODELS;
+
+  const handleFetchModels = async () => {
+    setLoadingModels(true);
+    try {
+      const res = await apiFetch('/api/settings/gemini-models', {
+        method: 'POST',
+        body: { gemini_api_key: apiKeyInput.trim() || undefined },
+      });
+      setLiveModels(res.models || []);
+      if (res.models?.length) {
+        if (!res.models.some((m) => m.id === model)) {
+          setModel(res.models[0].id);
+        }
+        setCustomMode(false);
+        showToast(`${res.models.length} modelos Gemini carregados da sua chave!`);
+      } else {
+        showToast('Nenhum modelo de texto encontrado nessa chave.');
+      }
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -38,7 +89,7 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
         method: 'PUT',
         body: {
           user_name: userName,
-          gemini_model: model,
+          gemini_model: model.trim() || 'gemini-3.5-flash-lite',
           ...(apiKeyInput.trim() ? { gemini_api_key: apiKeyInput.trim() } : {}),
         },
       });
@@ -59,11 +110,11 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
         method: 'POST',
         body: {
           gemini_api_key: apiKeyInput.trim() || undefined,
-          gemini_model: model,
+          gemini_model: model.trim() || 'gemini-3.5-flash-lite',
         },
       });
       setApiKeyInput('');
-      setTestResult({ ok: true, message: res.reply });
+      setTestResult({ ok: true, message: `[${res.model}] ${res.reply}` });
       await load();
       await onRefreshAll();
     } catch (err) {
@@ -79,12 +130,18 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
   };
 
   return (
-    <div style={{ '--module-accent': 'var(--accent-brand)', '--module-accent-soft': 'var(--accent-brand-soft)' }}>
+    <div
+      style={{
+        '--module-accent': 'var(--accent-settings)',
+        '--module-accent-soft': 'var(--accent-settings-soft)',
+        '--module-hero-bg': 'var(--hero-settings)',
+      }}
+    >
       <header className="page-header">
         <div>
           <div className="page-eyebrow">Preferências & ZimaOS</div>
           <h1 className="page-title">Configurações</h1>
-          <p className="page-subtitle">Conecte sua chave da Gemini API, personalize seu perfil e faça backup dos dados locais.</p>
+          <p className="page-subtitle">Escolha qualquer modelo Gemini, conecte sua chave e gerencie seus dados locais.</p>
         </div>
       </header>
 
@@ -92,19 +149,19 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
         <form className="card" onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div>
             <h2 className="section-title" style={{ marginBottom: 14 }}>
-              <KeyRound size={18} /> Conexão com Google Gemini API
+              <KeyRound size={18} /> Conexão & Modelo Google Gemini
             </h2>
             <p style={{ margin: '0 0 14px', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-              Os assistentes de <strong>Personal Trainer</strong> e <strong>Nutricionista</strong> usam a Gemini API. Você pode gerar uma chave gratuita em{' '}
+              Os assistentes de <strong>Personal Trainer</strong>, <strong>Nutricionista</strong> e <strong>Skincare IA</strong> usam o modelo escolhido abaixo. Gere sua chave em{' '}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
                 rel="noreferrer"
-                style={{ color: 'var(--accent-brand)', fontWeight: 600 }}
+                style={{ color: 'var(--accent-settings)', fontWeight: 700 }}
               >
                 aistudio.google.com/apikey
-              </a>{' '}
-              e colar abaixo (ou definir <code>GEMINI_API_KEY</code> no Docker Compose do ZimaOS).
+              </a>
+              .
             </p>
 
             {settings?.has_api_key && (
@@ -152,15 +209,54 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
                   placeholder={settings?.has_api_key ? 'Cole uma nova chave apenas se quiser trocar' : 'AIzaSy...'}
                 />
               </div>
-              <div className="form-group">
-                <label className="form-label">Modelo Gemini</label>
-                <select className="select" value={model} onChange={(e) => setModel(e.target.value)}>
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Recomendado — rápido)</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro (Mais detalhado)</option>
-                  <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+
+              <div className="form-group full">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <label className="form-label">Modelo Gemini ativo</label>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    disabled={loadingModels}
+                    onClick={handleFetchModels}
+                  >
+                    {loadingModels ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />} Buscar modelos da minha chave
+                  </button>
+                </div>
+
+                <select
+                  className="select"
+                  value={customMode ? '__custom__' : model}
+                  onChange={(e) => {
+                    if (e.target.value === '__custom__') {
+                      setCustomMode(true);
+                    } else {
+                      setCustomMode(false);
+                      setModel(e.target.value);
+                    }
+                  }}
+                >
+                  {allOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  <option value="__custom__">Outro modelo Gemini (digitar ID manualmente)...</option>
                 </select>
               </div>
-              <div className="form-group">
+
+              {customMode && (
+                <div className="form-group full">
+                  <label className="form-label">ID exato do modelo Gemini</label>
+                  <input
+                    className="input"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="Ex: gemini-3.8-flash, gemini-3.5-flash-lite, gemini-2.5-pro"
+                  />
+                </div>
+              )}
+
+              <div className="form-group full">
                 <label className="form-label">Seu nome (para os assistentes)</label>
                 <input
                   className="input"
@@ -191,7 +287,7 @@ export default function SettingsPage({ theme, onThemeChange, onRefreshAll, showT
               Salvar Configurações
             </button>
             <button type="button" className="btn btn-secondary" disabled={testing} onClick={handleTestGemini}>
-              {testing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />} Testar Gemini IA
+              {testing ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />} Testar Modelo Gemini
             </button>
           </div>
         </form>

@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     ports:
       - target: 3080
-        published: "3080"
+        published: "3085"
         protocol: tcp
     volumes:
       - type: bind
@@ -48,6 +48,6 @@ x-casaos:
   description:
     en_us: App pessoal completo para organizar treinos com IA, nutricao, rotina de skincare e controle de remedios com precos e datas de reposicao.
   icon: https://raw.githubusercontent.com/Kethkk/vita-rotina/main/public/icon.svg
-  port_map: "3080"
+  port_map: "3085"
   scheme: http
   index: /

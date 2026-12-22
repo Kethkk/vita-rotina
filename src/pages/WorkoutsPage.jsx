@@ -14,7 +14,7 @@ import {
 import { apiFetch, formatDateBR, todayISO } from '../api.js';
 import AiChatPanel from '../components/AiChatPanel.jsx';
 
-export default function WorkoutsPage({ hasApiKey, onOpenSettings, onDashboardRefresh, showToast }) {
+export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, onDashboardRefresh, showToast }) {
   const [subTab, setSubTab] = useState('ai');
   const [overview, setOverview] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -197,7 +197,13 @@ export default function WorkoutsPage({ hasApiKey, onOpenSettings, onDashboardRef
   const stats = overview?.stats || { workouts_this_week: 0, target_per_week: 4, streak_days: 0, total_workouts: 0 };
 
   return (
-    <div style={{ '--module-accent': 'var(--accent-fitness)', '--module-accent-soft': 'var(--accent-fitness-soft)' }}>
+    <div
+      style={{
+        '--module-accent': 'var(--accent-fitness)',
+        '--module-accent-soft': 'var(--accent-fitness-soft)',
+        '--module-hero-bg': 'var(--hero-fitness)',
+      }}
+    >
       <header className="page-header">
         <div>
           <div className="page-eyebrow">Esportes & Desenvolvimento Físico</div>
@@ -278,6 +284,7 @@ export default function WorkoutsPage({ hasApiKey, onOpenSettings, onDashboardRef
             messages={messages}
             loading={aiLoading}
             hasApiKey={hasApiKey}
+            geminiModel={geminiModel}
             placeholder="Conte como foi seu treino, peça ajustes de carga ou pergunte o que treinar hoje..."
             quickActions={[
               { label: 'Me cobre hoje!', icon: <Flame size={14} />, onClick: handleCheckin },

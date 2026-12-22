@@ -84,7 +84,7 @@ export default function App() {
           <div className="brand-mark" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 128 128" fill="none">
               <path d="M32 38L64 96L96 38" stroke="currentColor" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="64" cy="28" r="9" fill="#C25938" />
+              <circle cx="64" cy="28" r="9" fill="#FFF4C2" />
             </svg>
           </div>
           <div>
@@ -106,7 +106,9 @@ export default function App() {
                 style={{ '--nav-active-color': item.color, '--nav-active-bg': item.soft }}
                 onClick={() => setPage(item.id)}
               >
-                <Icon size={18} />
+                <span className="nav-icon-chip">
+                  <Icon size={17} />
+                </span>
                 <span>{item.label}</span>
                 {count > 0 && <span className="nav-badge tabular">{count}</span>}
               </button>
@@ -119,9 +121,12 @@ export default function App() {
             id="nav-settings"
             type="button"
             className={`nav-btn ${page === 'settings' ? 'active' : ''}`}
+            style={{ '--nav-active-color': 'var(--accent-settings)', '--nav-active-bg': 'var(--accent-settings-soft)' }}
             onClick={() => setPage('settings')}
           >
-            <Settings size={18} />
+            <span className="nav-icon-chip">
+              <Settings size={17} />
+            </span>
             <span>Configurações</span>
           </button>
         </div>
@@ -131,10 +136,10 @@ export default function App() {
       <div className="main-area">
         <header className="mobile-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="brand-mark" style={{ width: 30, height: 30, borderRadius: 9 }}>
+            <div className="brand-mark" style={{ width: 32, height: 32, borderRadius: 10 }}>
               <svg width="16" height="16" viewBox="0 0 128 128" fill="none">
                 <path d="M32 38L64 96L96 38" stroke="currentColor" strokeWidth="14" strokeLinecap="round" strokeLinejoin="round" />
-                <circle cx="64" cy="28" r="10" fill="#C25938" />
+                <circle cx="64" cy="28" r="10" fill="#FFF4C2" />
               </svg>
             </div>
             <span className="brand-title" style={{ fontSize: '1.15rem' }}>Vita</span>
@@ -161,6 +166,7 @@ export default function App() {
           {page === 'workouts' && (
             <WorkoutsPage
               hasApiKey={Boolean(dashboard?.has_api_key)}
+              geminiModel={dashboard?.gemini_model}
               onOpenSettings={() => setPage('settings')}
               onDashboardRefresh={refreshDashboard}
               showToast={showToast}
@@ -169,13 +175,20 @@ export default function App() {
           {page === 'nutrition' && (
             <NutritionPage
               hasApiKey={Boolean(dashboard?.has_api_key)}
+              geminiModel={dashboard?.gemini_model}
               onOpenSettings={() => setPage('settings')}
               onDashboardRefresh={refreshDashboard}
               showToast={showToast}
             />
           )}
           {page === 'skincare' && (
-            <SkincarePage onDashboardRefresh={refreshDashboard} showToast={showToast} />
+            <SkincarePage
+              hasApiKey={Boolean(dashboard?.has_api_key)}
+              geminiModel={dashboard?.gemini_model}
+              onOpenSettings={() => setPage('settings')}
+              onDashboardRefresh={refreshDashboard}
+              showToast={showToast}
+            />
           )}
           {page === 'medications' && (
             <MedicationsPage onDashboardRefresh={refreshDashboard} showToast={showToast} />

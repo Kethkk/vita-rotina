@@ -11,6 +11,9 @@ import {
   X,
   ExternalLink,
   ShoppingBag,
+  Wand2,
+  UserCheck,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -22,6 +25,7 @@ import {
   todayISO,
   addDaysISO,
 } from '../api.js';
+import AiChatPanel from '../components/AiChatPanel.jsx';
 
 const CATEGORIES = [
   'Limpeza',
@@ -55,18 +59,35 @@ const EMPTY_FORM = () => ({
   notes: '',
 });
 
-export default function SkincarePage({ onDashboardRefresh, showToast }) {
+export default function SkincarePage({ hasApiKey, geminiModel, onOpenSettings, onDashboardRefresh, showToast }) {
   const [data, setData] = useState(null);
   const [subTab, setSubTab] = useState('inventory');
   const [filter, setFilter] = useState('todos');
-  const [editing, setEditing] = useState(null); // null | 'new' | product object
+  const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM());
   const [restockTarget, setRestockTarget] = useState(null);
   const [restockForm, setRestockForm] = useState({ price: '', estimated_duration_days: 60, run_out_date: '' });
 
+  // Skincare AI & Profile state
+  const [messages, setMessages] = useState([]);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [focusPrompt, setFocusPrompt] = useState('');
+  const [profileForm, setProfileForm] = useState(null);
+
   const load = async () => {
-    const res = await apiFetch('/api/skincare');
+    const [res, chat] = await Promise.all([
+      apiFetch('/api/skincare'),
+      apiFetch('/api/ai/skincare/messages'),
+    ]);
     setData(res);
+    setProfileForm(res.profile || {
+      skinType: 'Mista',
+      concerns: '',
+      sensitivity: 'Baixa',
+      budget: 'Intermediário (R$ 150 a R$ 300/mês)',
+      notes: '',
+    });
+    setMessages(chat.messages || []);
   };
 
   useEffect(() => {
@@ -166,6 +187,76 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
     onDashboardRefresh();
   };
 
+  // Skincare AI handlers
+  const handleSendChat = async (text) => {
+    setAiLoading(true);
+    try {
+      await apiFetch('/api/ai/skincare/chat', { method: 'POST', body: { message: text } });
+      await load();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleGenerateRoutine = async () => {
+    setAiLoading(true);
+    try {
+      await apiFetch('/api/ai/skincare/generate-routine', {
+        method: 'POST',
+        body: { focus: focusPrompt },
+      });
+      setFocusPrompt('');
+      await load();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleReviewProducts = async () => {
+    setAiLoading(true);
+    try {
+      await apiFetch('/api/ai/skincare/review-products', { method: 'POST' });
+      await load();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleApplyRoutine = async (products, replace) => {
+    try {
+      await apiFetch('/api/skincare/apply-routine', {
+        method: 'POST',
+        body: { products, replace },
+      });
+      await load();
+      onDashboardRefresh();
+      showToast(
+        replace
+          ? 'Rotina de skincare substituída com os produtos da IA!'
+          : 'Produtos da IA adicionados à sua rotina de skincare!'
+      );
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/settings', { method: 'PUT', body: { skincare_profile: profileForm } });
+      await load();
+      showToast('Perfil de pele salvo! A Skincare IA já usa esses dados.');
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
   const products = data?.products || [];
   const summary = data?.summary || {
     total_products: 0,
@@ -189,14 +280,23 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
     .sort((a, b) => a.step_order - b.step_order);
 
   return (
-    <div style={{ '--module-accent': 'var(--accent-skincare)', '--module-accent-soft': 'var(--accent-skincare-soft)' }}>
+    <div
+      style={{
+        '--module-accent': 'var(--accent-skincare)',
+        '--module-accent-soft': 'var(--accent-skincare-soft)',
+        '--module-hero-bg': 'var(--hero-skincare)',
+      }}
+    >
       <header className="page-header">
         <div>
-          <div className="page-eyebrow">Cuidados com a Pele</div>
+          <div className="page-eyebrow">Cuidados com a Pele & IA</div>
           <h1 className="page-title">Rotina de Skincare</h1>
-          <p className="page-subtitle">Acompanhe seus passos diários, o preço de cada produto e exatamente quando vai acabar.</p>
+          <p className="page-subtitle">Peça à IA para montar sua rotina ideal e controle preços e quando cada produto vai acabar.</p>
         </div>
         <div className="header-actions">
+          <button type="button" className="btn btn-secondary" onClick={() => setSubTab('ai')}>
+            <Wand2 size={15} /> Criar Rotina com IA
+          </button>
           <button type="button" className="btn btn-primary" onClick={openNewModal}>
             <Plus size={15} /> Adicionar Produto
           </button>
@@ -228,12 +328,18 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
         </div>
       </section>
 
-      <div className="tabs">
+      <div className="tabs" role="tablist">
         <button type="button" className={`tab-btn ${subTab === 'inventory' ? 'active' : ''}`} onClick={() => setSubTab('inventory')}>
           <ShoppingBag size={15} /> Estoque & Reposição
         </button>
         <button type="button" className={`tab-btn ${subTab === 'routine' ? 'active' : ''}`} onClick={() => setSubTab('routine')}>
-          <Sparkles size={15} /> Rotina de Hoje (Manhã / Noite)
+          <Sun size={15} /> Rotina de Hoje
+        </button>
+        <button type="button" className={`tab-btn ${subTab === 'ai' ? 'active' : ''}`} onClick={() => setSubTab('ai')}>
+          <Sparkles size={15} /> Skincare IA
+        </button>
+        <button type="button" className={`tab-btn ${subTab === 'profile' ? 'active' : ''}`} onClick={() => setSubTab('profile')}>
+          <UserCheck size={15} /> Perfil de Pele
         </button>
       </div>
 
@@ -263,11 +369,16 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
                 <Sparkles size={28} style={{ color: 'var(--accent-skincare)' }} />
                 <div className="empty-state-title">Nenhum produto encontrado</div>
                 <p style={{ margin: '0 0 14px', fontSize: '0.88rem' }}>
-                  Adicione seus produtos de skincare com preço e previsão de término para saber quando comprar.
+                  Adicione seus produtos manualmente ou peça para a <strong>Skincare IA</strong> criar sua rotina completa!
                 </p>
-                <button type="button" className="btn btn-primary" onClick={openNewModal}>
-                  <Plus size={15} /> Adicionar Primeiro Produto
-                </button>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-primary" onClick={() => setSubTab('ai')}>
+                    <Wand2 size={15} /> Criar Rotina com IA
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={openNewModal}>
+                    <Plus size={15} /> Adicionar Manualmente
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
@@ -346,7 +457,7 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
               <h2 className="section-title">
                 <Sun size={18} /> Rotina da Manhã
               </h2>
-              <span className="badge badge-neutral tabular">
+              <span className="badge badge-accent tabular">
                 {data?.checked_morning_ids?.length || 0}/{morningList.length}
               </span>
             </div>
@@ -384,7 +495,7 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
               <h2 className="section-title">
                 <Moon size={18} /> Rotina da Noite
               </h2>
-              <span className="badge badge-neutral tabular">
+              <span className="badge badge-accent tabular">
                 {data?.checked_night_ids?.length || 0}/{nightList.length}
               </span>
             </div>
@@ -417,6 +528,121 @@ export default function SkincarePage({ onDashboardRefresh, showToast }) {
             )}
           </section>
         </div>
+      )}
+
+      {subTab === 'ai' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="card" style={{ padding: '14px 18px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 220 }}
+              value={focusPrompt}
+              onChange={(e) => setFocusPrompt(e.target.value)}
+              placeholder="Foco opcional (ex: pele oleosa com manchas, rotina econômica 4 passos)..."
+            />
+            <button type="button" className="btn btn-primary" disabled={aiLoading} onClick={handleGenerateRoutine}>
+              <Wand2 size={15} /> Criar Rotina IA
+            </button>
+            <button type="button" className="btn btn-soft" disabled={aiLoading} onClick={handleReviewProducts}>
+              <ShieldCheck size={15} /> Avaliar Meus Produtos
+            </button>
+          </div>
+
+          <AiChatPanel
+            title="Especialista em Skincare (Gemini)"
+            subtitle="Monta sua rotina de manhã e noite sob medida com preços estimados e analisa seus ativos."
+            messages={messages}
+            loading={aiLoading}
+            hasApiKey={hasApiKey}
+            geminiModel={geminiModel}
+            placeholder="Pergunte sobre ordem de ativos, manchas, protetor solar, substituições mais baratas..."
+            quickActions={[
+              { label: 'Criar minha rotina completa', icon: <Wand2 size={14} />, onClick: handleGenerateRoutine },
+              { label: 'Avaliar produtos que já uso', icon: <ShieldCheck size={14} />, onClick: handleReviewProducts },
+              {
+                label: 'Sugerir rotina econômica',
+                icon: <Sparkles size={14} />,
+                onClick: () =>
+                  handleSendChat('Monte uma rotina de skincare eficiente e econômica com 3 a 4 produtos essenciais fáceis de achar no Brasil.'),
+              },
+            ]}
+            onSend={handleSendChat}
+            onClear={async () => {
+              await apiFetch('/api/ai/skincare/messages', { method: 'DELETE' });
+              setMessages([]);
+            }}
+            onApplySkincareRoutine={handleApplyRoutine}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+      )}
+
+      {subTab === 'profile' && profileForm && (
+        <form className="card" onSubmit={handleSaveProfile} style={{ maxWidth: 720 }}>
+          <div className="section-header">
+            <h2 className="section-title">Seu Perfil de Pele (usado pela Skincare IA)</h2>
+          </div>
+          <div className="form-grid">
+            <div className="form-group">
+              <label className="form-label">Tipo de pele</label>
+              <select
+                className="select"
+                value={profileForm.skinType || 'Mista'}
+                onChange={(e) => setProfileForm({ ...profileForm, skinType: e.target.value })}
+              >
+                <option>Mista</option>
+                <option>Oleosa</option>
+                <option>Seca</option>
+                <option>Normal</option>
+                <option>Sensível / Reativa</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Sensibilidade</label>
+              <select
+                className="select"
+                value={profileForm.sensitivity || 'Baixa'}
+                onChange={(e) => setProfileForm({ ...profileForm, sensitivity: e.target.value })}
+              >
+                <option>Baixa</option>
+                <option>Moderada (irrita com ácidos fortes)</option>
+                <option>Alta (pele sensível / rosácea)</option>
+              </select>
+            </div>
+            <div className="form-group full">
+              <label className="form-label">Principais objetivos / queixas</label>
+              <input
+                className="input"
+                value={profileForm.concerns || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, concerns: e.target.value })}
+                placeholder="Ex: Controle de oleosidade, manchas de sol, acne, linhas finas, hidratação..."
+              />
+            </div>
+            <div className="form-group full">
+              <label className="form-label">Faixa de orçamento</label>
+              <input
+                className="input"
+                value={profileForm.budget || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, budget: e.target.value })}
+                placeholder="Ex: Econômico (até R$ 150), Intermediário (R$ 150–300), Flexível"
+              />
+            </div>
+            <div className="form-group full">
+              <label className="form-label">Preferências, alergias ou ativos que gosta/evita</label>
+              <textarea
+                className="textarea"
+                value={profileForm.notes || ''}
+                onChange={(e) => setProfileForm({ ...profileForm, notes: e.target.value })}
+                placeholder="Ex: Não gosto de textura oleosa, prefiro toque seco, não posso usar fragrância..."
+              />
+            </div>
+          </div>
+          <div style={{ marginTop: 18 }}>
+            <button type="submit" className="btn btn-primary">
+              Salvar Perfil de Pele
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Modal: Add/Edit Product */}

@@ -2,6 +2,42 @@ import db, { getGeminiApiKey, getSetting, todayISO, daysUntil } from './db.js';
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
+export async function listGeminiModels(apiKeyOverride) {
+  const apiKey = (apiKeyOverride || '').trim() || getGeminiApiKey();
+  if (!apiKey) {
+    const err = new Error('Informe sua Gemini API Key para listar os modelos disponíveis.');
+    err.code = 'MISSING_API_KEY';
+    throw err;
+  }
+
+  const url = `${GEMINI_BASE}?key=${encodeURIComponent(apiKey)}&pageSize=100`;
+  const res = await fetch(url);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Erro HTTP ${res.status} ao listar modelos Gemini.`);
+  }
+
+  const models = (data.models || [])
+    .filter(
+      (m) =>
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent') &&
+        String(m.name || '').includes('gemini') &&
+        !String(m.name || '').includes('tts') &&
+        !String(m.name || '').includes('image') &&
+        !String(m.name || '').includes('embedding') &&
+        !String(m.name || '').includes('native-audio')
+    )
+    .map((m) => ({
+      id: String(m.name).replace(/^models\//, ''),
+      displayName: m.displayName || String(m.name).replace(/^models\//, ''),
+      description: m.description || '',
+    }))
+    .sort((a, b) => b.id.localeCompare(a.id));
+
+  return models;
+}
+
 export async function callGemini({ systemInstruction, messages, modelOverride, responseMimeType }) {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
@@ -12,7 +48,7 @@ export async function callGemini({ systemInstruction, messages, modelOverride, r
     throw err;
   }
 
-  const model = (modelOverride || getSetting('gemini_model', 'gemini-2.5-flash') || 'gemini-2.5-flash').trim();
+  const model = (modelOverride || getSetting('gemini_model', 'gemini-3.5-flash-lite') || 'gemini-3.5-flash-lite').trim();
   const url = `${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const contents = messages.map((m) => ({
@@ -24,7 +60,7 @@ export async function callGemini({ systemInstruction, messages, modelOverride, r
     contents,
     generationConfig: {
       temperature: 0.7,
-      maxOutputTokens: 2048,
+      maxOutputTokens: 2500,
       ...(responseMimeType ? { responseMimeType } : {}),
     },
   };
@@ -44,7 +80,7 @@ export async function callGemini({ systemInstruction, messages, modelOverride, r
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const apiMsg = data?.error?.message || `Erro HTTP ${res.status} na Gemini API`;
-    const err = new Error(apiMsg);
+    const err = new Error(`[Modelo: ${model}] ${apiMsg}`);
     err.status = res.status;
     throw err;
   }
@@ -56,7 +92,7 @@ export async function callGemini({ systemInstruction, messages, modelOverride, r
       .trim() || '';
 
   if (!text) {
-    throw new Error('A Gemini API retornou uma resposta vazia. Tente novamente.');
+    throw new Error('A Gemini API retornou uma resposta vazia. Tente novamente ou troque o modelo em Configurações.');
   }
 
   return { text, model };
@@ -177,5 +213,39 @@ REGRAS:
 2. Estime calorias e proteínas aproximadas quando útil.
 3. Lembre sobre hidratação e constância de forma acolhedora e objetiva.
 4. Deixe claro quando um caso exigir avaliação clínica/exames presenciais.`,
+  };
+}
+
+export function buildSkincareContext() {
+  const userName = getSetting('user_name', '') || 'usuário(a)';
+  const profile = JSON.parse(getSetting('skincare_profile', '{}') || '{}');
+  const today = todayISO();
+  const products = db
+    .prepare('SELECT name, brand, category, routine_period, step_order, price, run_out_date, notes FROM skincare_products WHERE active = 1 ORDER BY step_order ASC, id ASC')
+    .all();
+
+  return {
+    userName,
+    today,
+    profile,
+    products,
+    systemInstruction: `Você é o(a) Especialista em Skincare pessoal de ${userName} dentro do app Vita.
+Responda SEMPRE em português do Brasil, de forma clara, acolhedora e prática, sugerindo produtos reais e fáceis de encontrar no Brasil (ex: CeraVe, Principia, Creamy, La Roche-Posay, Bioderma, Neutrogena, Sallve, Eucerin, ISDIN, Mantecorp).
+
+PERFIL DE PELE (${today}):
+- Tipo de pele: ${profile.skinType || 'Mista'}
+- Principais objetivos/queixas: ${profile.concerns || 'Hidratação e cuidado diário'}
+- Sensibilidade: ${profile.sensitivity || 'Baixa'}
+- Faixa de orçamento: ${profile.budget || 'Intermediário'}
+- Observações pessoais: ${profile.notes || 'Nenhuma'}
+
+PRODUTOS JÁ CADASTRADOS NA ROTINA:
+${products.length ? products.map((p) => `- Passo ${p.step_order} (${p.routine_period}): ${p.name}${p.brand ? ` (${p.brand})` : ''} [${p.category}] — R$ ${Number(p.price || 0).toFixed(2)}, acaba em ${p.run_out_date}`).join('\n') : 'Nenhum produto cadastrado ainda.'}
+
+REGRAS:
+1. Sempre priorize segurança dermatológica: protetor solar FPS 50+ obrigatório pela manhã; evite misturar ativos irritantes juntos no mesmo período (ex: retinol + ácidos fortes na mesma noite para iniciantes).
+2. Respeite o orçamento informado e indique sempre a ordem correta de aplicação (limpeza -> tratamento/sérum -> hidratação -> protetor solar).
+3. Quando avaliar os produtos existentes, diga claramente se algum está faltando ou em conflito de ativos.
+4. Lembre que condições clínicas (acne severa, melasma resistente, dermatites) pedem avaliação de dermatologista.`,
   };
 }

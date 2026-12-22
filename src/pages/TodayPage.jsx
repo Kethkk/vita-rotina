@@ -94,7 +94,13 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
   })();
 
   return (
-    <div style={{ '--module-accent': 'var(--accent-brand)', '--module-accent-soft': 'var(--accent-brand-soft)' }}>
+    <div
+      style={{
+        '--module-accent': 'var(--accent-brand)',
+        '--module-accent-soft': 'var(--accent-brand-soft)',
+        '--module-hero-bg': 'var(--hero-brand)',
+      }}
+    >
       <header className="page-header">
         <div>
           <div className="page-eyebrow">{formatTodayLong()}</div>
@@ -129,8 +135,12 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
 
       {/* Top 4 KPI strip */}
       <section className="stats-grid" aria-label="Resumo do dia">
-        <div className="stat-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('workouts')}>
-          <div className="stat-label" style={{ color: 'var(--accent-fitness)' }}>Treinos (7 dias)</div>
+        <div
+          className="stat-card"
+          style={{ cursor: 'pointer', '--card-accent': 'var(--accent-fitness)' }}
+          onClick={() => onNavigate('workouts')}
+        >
+          <div className="stat-label">Treinos (7 dias)</div>
           <div className="stat-value tabular">
             {fitness.workouts_this_week}/{fitness.target_per_week}
           </div>
@@ -139,16 +149,24 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
           </div>
         </div>
 
-        <div className="stat-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('nutrition')}>
-          <div className="stat-label" style={{ color: 'var(--accent-nutrition)' }}>Hidratação hoje</div>
+        <div
+          className="stat-card"
+          style={{ cursor: 'pointer', '--card-accent': 'var(--accent-nutrition)' }}
+          onClick={() => onNavigate('nutrition')}
+        >
+          <div className="stat-label">Hidratação hoje</div>
           <div className="stat-value tabular">{(nutrition.water_ml / 1000).toFixed(2)}L</div>
           <div className="stat-hint tabular">
             Meta {(nutrition.water_target_ml / 1000).toFixed(1)}L · {nutrition.meals_today_count} refeições
           </div>
         </div>
 
-        <div className="stat-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('skincare')}>
-          <div className="stat-label" style={{ color: 'var(--accent-skincare)' }}>Skincare hoje</div>
+        <div
+          className="stat-card"
+          style={{ cursor: 'pointer', '--card-accent': 'var(--accent-skincare)' }}
+          onClick={() => onNavigate('skincare')}
+        >
+          <div className="stat-label">Skincare hoje</div>
           <div className="stat-value tabular">
             {morningDone + nightDone}/{skincare.morning.length + skincare.night.length}
           </div>
@@ -157,8 +175,12 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
           </div>
         </div>
 
-        <div className="stat-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('medications')}>
-          <div className="stat-label" style={{ color: 'var(--accent-meds)' }}>Reposições (30d)</div>
+        <div
+          className="stat-card"
+          style={{ cursor: 'pointer', '--card-accent': 'var(--accent-meds)' }}
+          onClick={() => onNavigate('medications')}
+        >
+          <div className="stat-label">Reposições (30d)</div>
           <div className="stat-value tabular">{formatBRL(total_restock_cost_30d)}</div>
           <div className="stat-hint">
             {restock_alerts.length} {restock_alerts.length === 1 ? 'item acabando' : 'itens acabando'}

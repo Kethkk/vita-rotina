@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Send, Sparkles, Trash2, Loader2, Check, KeyRound } from 'lucide-react';
-import { MEAL_TYPE_LABELS } from '../api.js';
+import { Send, Sparkles, Trash2, Loader2, Check, KeyRound, SlidersHorizontal } from 'lucide-react';
+import { formatBRL, MEAL_TYPE_LABELS } from '../api.js';
+
+const PERIOD_SHORT = {
+  manha: 'Manhã',
+  noite: 'Noite',
+  ambos: 'Manhã e Noite',
+};
 
 function renderFormattedText(text) {
   const lines = String(text || '').split('\n');
@@ -53,12 +59,14 @@ export default function AiChatPanel({
   messages,
   loading,
   hasApiKey,
+  geminiModel,
   quickActions = [],
   placeholder,
   onSend,
   onClear,
   onSaveWorkoutPlan,
   onApplyMealPlan,
+  onApplySkincareRoutine,
   onOpenSettings,
 }) {
   const [input, setInput] = useState('');
@@ -89,26 +97,43 @@ export default function AiChatPanel({
     setSavedIds((prev) => ({ ...prev, [msgId]: true }));
   };
 
+  const handleApplySkincare = async (msgId, products, replace) => {
+    await onApplySkincareRoutine(products, replace);
+    setSavedIds((prev) => ({ ...prev, [msgId]: true }));
+  };
+
   return (
     <div className="chat-shell">
       <div className="chat-toolbar">
         <div>
-          <div className="section-title">
+          <div className="section-title" style={{ color: 'var(--module-accent)' }}>
             <Sparkles size={17} />
             {title}
           </div>
           <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>{subtitle}</div>
         </div>
-        {messages.length > 0 && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={onClear}
-            title="Limpar conversa"
-          >
-            <Trash2 size={14} /> Limpar
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {geminiModel && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenSettings}
+              title="Trocar modelo Gemini nas Configurações"
+            >
+              <SlidersHorizontal size={13} /> {geminiModel}
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onClear}
+              title="Limpar conversa"
+            >
+              <Trash2 size={14} /> Limpar
+            </button>
+          )}
+        </div>
       </div>
 
       {!hasApiKey && (
@@ -140,7 +165,7 @@ export default function AiChatPanel({
             <button
               key={act.label}
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-soft btn-sm"
               disabled={loading}
               onClick={act.onClick}
             >
@@ -154,7 +179,7 @@ export default function AiChatPanel({
       <div className="chat-messages" ref={scrollRef}>
         {messages.length === 0 ? (
           <div className="empty-state" style={{ padding: '42px 16px' }}>
-            <Sparkles size={28} style={{ color: 'var(--module-accent)' }} />
+            <Sparkles size={30} style={{ color: 'var(--module-accent)' }} />
             <div className="empty-state-title">Pronto para começar</div>
             <p style={{ margin: 0, maxWidth: 420, marginInline: 'auto', fontSize: '0.88rem' }}>
               Use os atalhos acima ou mande uma mensagem abaixo. Eu leio seu perfil e histórico reais do Vita para responder sob medida.
@@ -169,7 +194,7 @@ export default function AiChatPanel({
                 <div className="ai-plan-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                     <strong>{m.metadata.workout_plan.title}</strong>
-                    <span className="badge badge-neutral">
+                    <span className="badge badge-accent">
                       {m.metadata.workout_plan.sport} · {m.metadata.workout_plan.duration_min} min
                     </span>
                   </div>
@@ -252,6 +277,74 @@ export default function AiChatPanel({
                       'Aplicar como Meu Cardápio'
                     )}
                   </button>
+                </div>
+              )}
+
+              {m.metadata?.skincare_routine && onApplySkincareRoutine && (
+                <div className="ai-plan-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                    <strong>Rotina de Skincare Sugerida</strong>
+                    <span className="badge badge-accent tabular">
+                      {m.metadata.skincare_routine.length} produtos ·{' '}
+                      {formatBRL(
+                        m.metadata.skincare_routine.reduce((s, p) => s + (Number(p.price) || 0), 0)
+                      )}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+                    {m.metadata.skincare_routine.map((item, i) => (
+                      <div
+                        key={i}
+                        style={{
+                          fontSize: '0.82rem',
+                          padding: '8px 10px',
+                          borderRadius: 9,
+                          background: 'var(--bg-subtle)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                          <span>
+                            <strong>
+                              {item.step_order || i + 1}. {item.name}
+                            </strong>
+                            {item.brand ? ` (${item.brand})` : ''}
+                          </span>
+                          <span className="tabular" style={{ whiteSpace: 'nowrap', fontWeight: 700 }}>
+                            {formatBRL(item.price)}
+                          </span>
+                        </div>
+                        <div style={{ color: 'var(--text-secondary)', marginTop: 3, fontSize: '0.78rem' }}>
+                          {PERIOD_SHORT[item.routine_period] || item.routine_period} · {item.category} · ~{item.estimated_duration_days || 60} dias
+                          {item.notes ? ` — ${item.notes}` : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={savedIds[m.id]}
+                      onClick={() => handleApplySkincare(m.id, m.metadata.skincare_routine, false)}
+                    >
+                      {savedIds[m.id] ? (
+                        <>
+                          <Check size={14} /> Salvo na sua Skincare
+                        </>
+                      ) : (
+                        'Adicionar à minha rotina'
+                      )}
+                    </button>
+                    {!savedIds[m.id] && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleApplySkincare(m.id, m.metadata.skincare_routine, true)}
+                      >
+                        Substituir rotina atual
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

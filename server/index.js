@@ -13,8 +13,10 @@ import db, {
 } from './db.js';
 import {
   callGemini,
+  listGeminiModels,
   buildTrainerContext,
   buildNutritionContext,
+  buildSkincareContext,
 } from './gemini.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -94,7 +96,7 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     app: 'Vita — Rotina Pessoal',
     hasApiKey: Boolean(getGeminiApiKey()),
-    model: getSetting('gemini_model', 'gemini-2.5-flash'),
+    model: getSetting('gemini_model', 'gemini-3.5-flash-lite'),
     today: todayISO(),
   });
 });
@@ -112,10 +114,11 @@ app.get('/api/settings', (_req, res) => {
 
   res.json({
     user_name: getSetting('user_name', ''),
-    gemini_model: getSetting('gemini_model', 'gemini-2.5-flash'),
+    gemini_model: getSetting('gemini_model', 'gemini-3.5-flash-lite'),
     theme: getSetting('theme', 'light'),
     fitness_profile: JSON.parse(getSetting('fitness_profile', '{}') || '{}'),
     nutrition_profile: JSON.parse(getSetting('nutrition_profile', '{}') || '{}'),
+    skincare_profile: JSON.parse(getSetting('skincare_profile', '{}') || '{}'),
     has_api_key: Boolean(activeKey),
     api_key_source: storedKey ? 'saved' : envKey ? 'env' : 'none',
     masked_api_key: maskKey(activeKey),
@@ -131,6 +134,7 @@ app.put('/api/settings', (req, res) => {
     theme,
     fitness_profile,
     nutrition_profile,
+    skincare_profile,
   } = req.body || {};
 
   if (typeof user_name === 'string') setSetting('user_name', user_name.trim());
@@ -144,6 +148,9 @@ app.put('/api/settings', (req, res) => {
   if (nutrition_profile && typeof nutrition_profile === 'object') {
     setSetting('nutrition_profile', JSON.stringify(nutrition_profile));
   }
+  if (skincare_profile && typeof skincare_profile === 'object') {
+    setSetting('skincare_profile', JSON.stringify(skincare_profile));
+  }
   if (clear_api_key) {
     setSetting('gemini_api_key', '');
   } else if (typeof gemini_api_key === 'string' && gemini_api_key.trim()) {
@@ -153,12 +160,28 @@ app.put('/api/settings', (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/settings/gemini-models', async (req, res) => {
+  try {
+    const keyOverride = req.body?.gemini_api_key?.trim();
+    const models = await listGeminiModels(keyOverride);
+    res.json({ ok: true, models });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({
+      ok: false,
+      error: err.message || 'Falha ao buscar modelos Gemini.',
+    });
+  }
+});
+
 app.post('/api/settings/test-gemini', async (req, res) => {
   try {
     const testKey = req.body?.gemini_api_key?.trim();
-    const testModel = req.body?.gemini_model?.trim() || getSetting('gemini_model', 'gemini-2.5-flash');
+    const testModel = req.body?.gemini_model?.trim() || getSetting('gemini_model', 'gemini-3.5-flash-lite');
     if (testKey) {
       setSetting('gemini_api_key', testKey);
+    }
+    if (testModel) {
+      setSetting('gemini_model', testModel);
     }
     const result = await callGemini({
       modelOverride: testModel,
@@ -180,10 +203,11 @@ app.get('/api/export', (_req, res) => {
     app: 'Vita',
     settings: {
       user_name: getSetting('user_name', ''),
-      gemini_model: getSetting('gemini_model', 'gemini-2.5-flash'),
+      gemini_model: getSetting('gemini_model', 'gemini-3.5-flash-lite'),
       theme: getSetting('theme', 'light'),
       fitness_profile: JSON.parse(getSetting('fitness_profile', '{}') || '{}'),
       nutrition_profile: JSON.parse(getSetting('nutrition_profile', '{}') || '{}'),
+      skincare_profile: JSON.parse(getSetting('skincare_profile', '{}') || '{}'),
     },
     workout_plans: db.prepare('SELECT * FROM workout_plans').all(),
     workout_logs: db.prepare('SELECT * FROM workout_logs').all(),
@@ -392,6 +416,7 @@ app.get('/api/dashboard', (_req, res) => {
     today,
     user_name: userName,
     has_api_key: Boolean(getGeminiApiKey()),
+    gemini_model: getSetting('gemini_model', 'gemini-3.5-flash-lite'),
     has_any_data: hasAnyData,
     fitness: {
       workouts_this_week: workoutsThisWeek,
@@ -895,6 +920,7 @@ app.get('/api/skincare', (_req, res) => {
 
   res.json({
     today,
+    profile: JSON.parse(getSetting('skincare_profile', '{}') || '{}'),
     products,
     checked_morning_ids: checkins.filter((c) => c.period === 'manha').map((c) => c.product_id),
     checked_night_ids: checkins.filter((c) => c.period === 'noite').map((c) => c.product_id),
@@ -907,6 +933,45 @@ app.get('/api/skincare', (_req, res) => {
     },
     history,
   });
+});
+
+app.post('/api/skincare/apply-routine', (req, res) => {
+  const { products, replace } = req.body || {};
+  if (!Array.isArray(products) || !products.length) {
+    return res.status(400).json({ error: 'Lista de produtos inválida.' });
+  }
+
+  const today = todayISO();
+  if (replace) {
+    db.prepare('DELETE FROM skincare_checkins').run();
+    db.prepare('DELETE FROM skincare_products').run();
+  }
+
+  const stmt = db.prepare(`
+    INSERT INTO skincare_products
+    (name, brand, category, routine_period, step_order, price, start_date, run_out_date, estimated_duration_days, store_url, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const item of products) {
+    const duration = Math.max(7, Number(item.estimated_duration_days) || 60);
+    const period = ['manha', 'noite', 'ambos'].includes(item.routine_period) ? item.routine_period : 'ambos';
+    stmt.run(
+      String(item.name || 'Produto Skincare').trim(),
+      String(item.brand || '').trim(),
+      String(item.category || 'Sérum').trim(),
+      period,
+      Number(item.step_order) || 1,
+      Number(item.price) || 0,
+      today,
+      addDaysISO(today, duration),
+      duration,
+      '',
+      String(item.notes || '').trim()
+    );
+  }
+
+  res.status(201).json({ ok: true, added: products.length });
 });
 
 app.post('/api/skincare', (req, res) => {
@@ -1042,6 +1107,128 @@ app.post('/api/skincare/checkin', (req, res) => {
   } else {
     db.prepare('INSERT INTO skincare_checkins (date, product_id, period) VALUES (?, ?, ?)').run(d, pid, p);
     res.json({ checked: true });
+  }
+});
+
+// Skincare AI endpoints
+app.get('/api/ai/skincare/messages', (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, role, content, metadata_json, created_at FROM ai_messages WHERE assistant = ? ORDER BY id ASC LIMIT 60')
+    .all('skincare')
+    .map((r) => ({
+      ...r,
+      metadata: r.metadata_json ? JSON.parse(r.metadata_json) : null,
+    }));
+  res.json({ messages: rows });
+});
+
+app.delete('/api/ai/skincare/messages', (_req, res) => {
+  db.prepare('DELETE FROM ai_messages WHERE assistant = ?').run('skincare');
+  res.json({ ok: true });
+});
+
+app.post('/api/ai/skincare/chat', async (req, res) => {
+  const { message } = req.body || {};
+  if (!message || !message.trim()) {
+    return res.status(400).json({ error: 'Escreva uma mensagem.' });
+  }
+  try {
+    const ctx = buildSkincareContext();
+    const history = db
+      .prepare('SELECT role, content FROM ai_messages WHERE assistant = ? ORDER BY id DESC LIMIT 12')
+      .all('skincare')
+      .reverse();
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [...history, { role: 'user', content: message.trim() }],
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run('skincare', 'user', message.trim());
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('skincare', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/skincare/review-products', async (_req, res) => {
+  try {
+    const ctx = buildSkincareContext();
+    const prompt = `Analise os produtos de skincare que eu já tenho cadastrados (ou diga por onde começar caso eu ainda não tenha nenhum).
+Verifique:
+1. Se a ordem de aplicação de manhã e à noite está ideal.
+2. Se existe algum conflito de ativos ou risco de irritação.
+3. O que está faltando de essencial para o meu tipo de pele e orçamento.`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'skincare',
+      'user',
+      'Avaliar meus produtos atuais de skincare'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('skincare', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/skincare/generate-routine', async (req, res) => {
+  const focus = (req.body?.focus || '').trim();
+  try {
+    const ctx = buildSkincareContext();
+    const prompt = `Crie uma rotina completa, segura e personalizada de skincare (Manhã e Noite) para o meu perfil de pele${focus ? ` com foco em: "${focus}"` : ''}.
+Use produtos reais fáceis de achar no Brasil, com estimativa realista de preço em reais (R$) e duração em dias.
+Retorne APENAS um JSON válido no formato exato abaixo (sem texto fora do JSON):
+{
+  "summary": "Explicação acolhedora e prática em português sobre como usar essa rotina de manhã e à noite, e cuidados importantes.",
+  "products": [
+    {
+      "name": "Nome do produto",
+      "brand": "Marca conhecida no Brasil",
+      "category": "Limpeza ou Sérum ou Hidratante ou Protetor Solar ou Ácido / Tratamento ou Área dos Olhos",
+      "routine_period": "manha ou noite ou ambos",
+      "step_order": 1,
+      "price": 79.9,
+      "estimated_duration_days": 60,
+      "notes": "Como e quando aplicar"
+    }
+  ]
+}`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+      responseMimeType: 'application/json',
+    });
+
+    const parsed = parseJsonBlock(text);
+    const summaryText = parsed.summary || 'Criei sua rotina personalizada de skincare!';
+    const products = Array.isArray(parsed.products) ? parsed.products : null;
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'skincare',
+      'user',
+      focus ? `Criar rotina de skincare focada em: ${focus}` : 'Criar minha rotina completa de skincare'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content, metadata_json) VALUES (?, ?, ?, ?)')
+      .run('skincare', 'model', summaryText, products ? JSON.stringify({ skincare_routine: products }) : null);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: summaryText, products });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
   }
 });
 

@@ -153,7 +153,7 @@ db.exec(`
 
 const DEFAULT_SETTINGS = {
   user_name: '',
-  gemini_model: 'gemini-2.5-flash',
+  gemini_model: 'gemini-3.5-flash-lite',
   theme: 'light',
   fitness_profile: JSON.stringify({
     goal: 'Condicionamento físico e força',
@@ -171,6 +171,13 @@ const DEFAULT_SETTINGS = {
     waterTargetMl: 2500,
     restrictions: 'Nenhuma',
     preferences: 'Refeições práticas para o dia a dia',
+  }),
+  skincare_profile: JSON.stringify({
+    skinType: 'Mista',
+    concerns: 'Hidratação, luminosidade e prevenção',
+    sensitivity: 'Baixa',
+    budget: 'Intermediário (R$ 150 a R$ 300/mês)',
+    notes: 'Prefiro uma rotina prática e fácil de manter todos os dias',
   }),
 };
 
