@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   CheckSquare,
   Plus,
+  Pin,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -88,7 +89,9 @@ function buildWeekDays(anchorIso) {
 
 export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
   const today = data?.today || todayISO();
-  const [viewMode, setViewMode] = useState('month'); // 'month' | 'week'
+  const [pinnedView, setPinnedView] = useState(() => localStorage.getItem('vita_cal_default_view') || 'week');
+  const [viewMode, setViewMode] = useState(() => localStorage.getItem('vita_cal_default_view') || 'week');
+  const [syncedServerView, setSyncedServerView] = useState(false);
   const [cursorDate, setCursorDate] = useState(() => todayISO());
   const [selectedDate, setSelectedDate] = useState(() => todayISO());
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
@@ -101,6 +104,31 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
     skincare: true,
     medications: true,
   });
+
+  useEffect(() => {
+    const serverPref = data?.calendar_default_view;
+    if (!syncedServerView && (serverPref === 'week' || serverPref === 'month')) {
+      setPinnedView(serverPref);
+      setViewMode(serverPref);
+      localStorage.setItem('vita_cal_default_view', serverPref);
+      setSyncedServerView(true);
+    }
+  }, [data?.calendar_default_view, syncedServerView]);
+
+  const handlePinView = async () => {
+    try {
+      setPinnedView(viewMode);
+      localStorage.setItem('vita_cal_default_view', viewMode);
+      await apiFetch('/api/settings', { method: 'PUT', body: { calendar_default_view: viewMode } });
+      showToast(
+        viewMode === 'week'
+          ? 'Visualização "Semana" fixada como padrão ao abrir o app!'
+          : 'Visualização "Mês" fixada como padrão ao abrir o app!'
+      );
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
 
   const cursorParts = useMemo(() => {
     const [y, m] = cursorDate.split('-').map(Number);
@@ -402,20 +430,33 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
             <h2 className="cal-month-title">{headerTitle}</h2>
           </div>
 
-          <div className="tabs" style={{ marginBottom: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="tabs" style={{ marginBottom: 0 }}>
+              <button
+                type="button"
+                className={`tab-btn ${viewMode === 'week' ? 'active' : ''}`}
+                onClick={() => setViewMode('week')}
+              >
+                Semana
+              </button>
+              <button
+                type="button"
+                className={`tab-btn ${viewMode === 'month' ? 'active' : ''}`}
+                onClick={() => setViewMode('month')}
+              >
+                Mês
+              </button>
+            </div>
             <button
               type="button"
-              className={`tab-btn ${viewMode === 'month' ? 'active' : ''}`}
-              onClick={() => setViewMode('month')}
+              className={viewMode === pinnedView ? 'btn btn-soft btn-sm' : 'btn btn-secondary btn-sm'}
+              onClick={handlePinView}
+              title="Fixar esta visualização como padrão ao abrir o app"
             >
-              Mês
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${viewMode === 'week' ? 'active' : ''}`}
-              onClick={() => setViewMode('week')}
-            >
-              Semana
+              <Pin size={13} />
+              {viewMode === pinnedView
+                ? `${viewMode === 'week' ? 'Semana' : 'Mês'} fixada`
+                : `Fixar ${viewMode === 'week' ? 'Semana' : 'Mês'}`}
             </button>
           </div>
         </div>

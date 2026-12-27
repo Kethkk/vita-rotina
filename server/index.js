@@ -181,6 +181,7 @@ app.get('/api/settings', (_req, res) => {
     user_name: getSetting('user_name', ''),
     gemini_model: getSetting('gemini_model', 'gemini-3.5-flash-lite'),
     theme: getSetting('theme', 'light'),
+    calendar_default_view: getSetting('calendar_default_view', 'week'),
     fitness_profile: JSON.parse(getSetting('fitness_profile', '{}') || '{}'),
     nutrition_profile: JSON.parse(getSetting('nutrition_profile', '{}') || '{}'),
     skincare_profile: JSON.parse(getSetting('skincare_profile', '{}') || '{}'),
@@ -197,6 +198,7 @@ app.put('/api/settings', (req, res) => {
     clear_api_key,
     gemini_model,
     theme,
+    calendar_default_view,
     fitness_profile,
     nutrition_profile,
     skincare_profile,
@@ -207,6 +209,9 @@ app.put('/api/settings', (req, res) => {
     setSetting('gemini_model', gemini_model.trim());
   }
   if (theme === 'light' || theme === 'dark') setSetting('theme', theme);
+  if (calendar_default_view === 'week' || calendar_default_view === 'month') {
+    setSetting('calendar_default_view', calendar_default_view);
+  }
   if (fitness_profile && typeof fitness_profile === 'object') {
     setSetting('fitness_profile', JSON.stringify(fitness_profile));
   }
@@ -786,6 +791,7 @@ app.get('/api/dashboard', (_req, res) => {
     user_name: userName,
     has_api_key: Boolean(getGeminiApiKey()),
     gemini_model: getSetting('gemini_model', 'gemini-3.5-flash-lite'),
+    calendar_default_view: getSetting('calendar_default_view', 'week'),
     has_any_data: hasAnyData,
     fitness: {
       workouts_this_week: workoutsThisWeek,
@@ -884,6 +890,62 @@ app.post('/api/fitness/plans', (req, res) => {
     );
 
   res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.put('/api/fitness/plans/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM workout_plans WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Treino não encontrado.' });
+
+  const b = req.body || {};
+  const nextExercises = Array.isArray(b.exercises)
+    ? JSON.stringify(b.exercises)
+    : existing.exercises_json;
+
+  db.prepare(`
+    UPDATE workout_plans SET
+      title = ?, sport = ?, day_of_week = ?, duration_min = ?, intensity = ?, exercises_json = ?
+    WHERE id = ?
+  `).run(
+    String(b.title ?? existing.title).trim(),
+    String(b.sport ?? existing.sport).trim(),
+    String(b.day_of_week ?? existing.day_of_week).trim() || 'Flexível',
+    Number(b.duration_min ?? existing.duration_min) || 45,
+    String(b.intensity ?? existing.intensity).trim(),
+    nextExercises,
+    id
+  );
+
+  res.json({ ok: true });
+});
+
+app.post('/api/fitness/plans/apply-week', (req, res) => {
+  const { plans, replace } = req.body || {};
+  if (!Array.isArray(plans) || !plans.length) {
+    return res.status(400).json({ error: 'Lista semanal de treinos inválida.' });
+  }
+
+  if (replace) {
+    db.prepare('DELETE FROM workout_plans').run();
+  }
+
+  const stmt = db.prepare(`
+    INSERT INTO workout_plans (title, sport, day_of_week, duration_min, intensity, exercises_json, ai_generated)
+    VALUES (?, ?, ?, ?, ?, ?, 1)
+  `);
+
+  for (const p of plans) {
+    stmt.run(
+      String(p.title || 'Treino').trim(),
+      String(p.sport || 'Musculação').trim(),
+      String(p.day_of_week || 'Segunda').trim(),
+      Number(p.duration_min) || 45,
+      String(p.intensity || 'Moderada').trim(),
+      JSON.stringify(Array.isArray(p.exercises) ? p.exercises : [])
+    );
+  }
+
+  res.status(201).json({ ok: true, added: plans.length });
 });
 
 app.delete('/api/fitness/plans/:id', (req, res) => {
@@ -1056,6 +1118,55 @@ Retorne APENAS um JSON válido no formato exato abaixo (sem texto fora do JSON):
       .run('trainer', 'model', summaryText, plan ? JSON.stringify({ workout_plan: plan }) : null);
 
     res.json({ id: Number(info.lastInsertRowid), reply: summaryText, plan });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
+app.post('/api/ai/trainer/generate-week', async (req, res) => {
+  const focus = (req.body?.focus || '').trim();
+  try {
+    const ctx = buildTrainerContext();
+    const targetDays = Number(ctx.profile.daysPerWeek) || 4;
+    const prompt = `Monte uma programação COMPLETA DE TREINOS PARA A SEMANA TODA (exatamente ${targetDays} dias de treino bem distribuídos na semana com descanso adequado entre grupos musculares)${focus ? `, com foco especial em: "${focus}"` : ''}.
+IMPORTANTE: No campo "day_of_week" de cada treino, use EXATAMENTE o nome do dia em português ("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado" ou "Domingo") para que ele entre automaticamente no calendário da Agenda!
+Retorne APENAS um JSON válido no formato exato abaixo (sem texto fora do JSON):
+{
+  "summary": "Explicação motivadora em português sobre como a semana foi dividida, por que faz sentido para sua evolução e dicas de recuperação.",
+  "week_plans": [
+    {
+      "title": "Treino A — Inferiores & Glúteos",
+      "sport": "Musculação",
+      "day_of_week": "Segunda",
+      "duration_min": 50,
+      "intensity": "Moderada-Alta",
+      "exercises": [
+        { "name": "Agachamento Livre", "sets": "4", "reps": "10", "rest": "90s", "notes": "Dica técnica curta" }
+      ]
+    }
+  ]
+}`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+      responseMimeType: 'application/json',
+    });
+
+    const parsed = parseJsonBlock(text);
+    const summaryText = parsed.summary || 'Montei sua semana completa de treinos pronta para entrar na Agenda!';
+    const weekPlans = Array.isArray(parsed.week_plans) ? parsed.week_plans : null;
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'trainer',
+      'user',
+      focus ? `Gerar semana completa de treinos: ${focus}` : 'Gerar programação completa de treinos para a semana toda'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content, metadata_json) VALUES (?, ?, ?, ?)')
+      .run('trainer', 'model', summaryText, weekPlans ? JSON.stringify({ weekly_workout_plan: weekPlans }) : null);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: summaryText, week_plans: weekPlans });
   } catch (err) {
     res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
   }

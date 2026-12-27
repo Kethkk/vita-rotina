@@ -10,31 +10,83 @@ import {
   UserCheck,
   X,
   Clock,
+  CalendarDays,
+  Pencil,
 } from 'lucide-react';
 import { apiFetch, formatDateBR, todayISO } from '../api.js';
 import AiChatPanel from '../components/AiChatPanel.jsx';
 
+const WEEKDAY_OPTIONS = [
+  { key: 1, short: 'Seg', full: 'Segunda' },
+  { key: 2, short: 'Ter', full: 'Terça' },
+  { key: 3, short: 'Qua', full: 'Quarta' },
+  { key: 4, short: 'Qui', full: 'Quinta' },
+  { key: 5, short: 'Sex', full: 'Sexta' },
+  { key: 6, short: 'Sáb', full: 'Sábado' },
+  { key: 0, short: 'Dom', full: 'Domingo' },
+];
+
+function parsePlanDays(dayStr) {
+  const s = String(dayStr || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!s) return [];
+  if (s.includes('todos') || s.includes('diario')) return [1, 2, 3, 4, 5, 6, 0];
+  if (s.includes('segunda a sexta') || s.includes('seg a sex')) return [1, 2, 3, 4, 5];
+  const out = [];
+  if (/\bseg/.test(s)) out.push(1);
+  if (/\bter/.test(s)) out.push(2);
+  if (/\bqua/.test(s)) out.push(3);
+  if (/\bqui/.test(s)) out.push(4);
+  if (/\bsex/.test(s)) out.push(5);
+  if (/\bsab/.test(s)) out.push(6);
+  if (/\bdom/.test(s)) out.push(0);
+  return out;
+}
+
+function formatDaysList(dayKeys) {
+  const ordered = WEEKDAY_OPTIONS.filter((d) => dayKeys.includes(d.key)).map((d) => d.full);
+  return ordered.length ? ordered.join(' / ') : 'Flexível';
+}
+
+const EMPTY_EXERCISE = () => ({ name: '', sets: '3', reps: '12', rest: '60s', notes: '' });
+
 export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, onDashboardRefresh, showToast }) {
-  const [subTab, setSubTab] = useState('ai');
+  const [subTab, setSubTab] = useState('plans');
   const [overview, setOverview] = useState(null);
   const [messages, setMessages] = useState([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [focusPrompt, setFocusPrompt] = useState('');
 
   const [logModalPlan, setLogModalPlan] = useState(null);
-  const [logForm, setLogForm] = useState({ title: '', sport: 'Musculação', duration_min: 45, feeling: 4, notes: '', date: todayISO() });
+  const [logForm, setLogForm] = useState({
+    title: '',
+    sport: 'Musculação',
+    duration_min: 45,
+    feeling: 4,
+    notes: '',
+    date: todayISO(),
+  });
 
-  const [showPlanModal, setShowPlanModal] = useState(false);
+  // Create / Edit plan modal
+  const [editingPlan, setEditingPlan] = useState(null); // null | 'new' | plan object
   const [planForm, setPlanForm] = useState({
     title: '',
     sport: 'Musculação',
-    day_of_week: 'Segunda / Quinta',
+    days: [1],
     duration_min: 45,
     intensity: 'Moderada',
-    exercisesText: 'Agachamento Livre | 4 | 10 | 90s\nFlexão de Braço | 3 | 12 | 60s',
+    exercises: [EMPTY_EXERCISE()],
   });
 
-  const [metricForm, setMetricForm] = useState({ label: 'Peso corporal', value: '', unit: 'kg', date: todayISO(), notes: '' });
+  const [metricForm, setMetricForm] = useState({
+    label: 'Peso corporal',
+    value: '',
+    unit: 'kg',
+    date: todayISO(),
+    notes: '',
+  });
   const [profileForm, setProfileForm] = useState(null);
 
   const loadAll = async () => {
@@ -64,6 +116,7 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
   };
 
   const handleCheckin = async () => {
+    setSubTab('ai');
     setAiLoading(true);
     try {
       await apiFetch('/api/ai/trainer/checkin', { method: 'POST' });
@@ -75,7 +128,25 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
     }
   };
 
+  const handleGenerateWeek = async () => {
+    setSubTab('ai');
+    setAiLoading(true);
+    try {
+      await apiFetch('/api/ai/trainer/generate-week', {
+        method: 'POST',
+        body: { focus: focusPrompt },
+      });
+      setFocusPrompt('');
+      await loadAll();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const handleGenerateWorkout = async () => {
+    setSubTab('ai');
     setAiLoading(true);
     try {
       await apiFetch('/api/ai/trainer/generate-workout', {
@@ -99,7 +170,22 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
       });
       await loadAll();
       onDashboardRefresh();
-      showToast('Treino salvo em "Meus Treinos"!');
+      showToast('Treino salvo em "Semana de Treinos" e na Agenda!');
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleApplyWeeklyWorkouts = async (plans, replace) => {
+    try {
+      await apiFetch('/api/fitness/plans/apply-week', {
+        method: 'POST',
+        body: { plans, replace },
+      });
+      await loadAll();
+      onDashboardRefresh();
+      setSubTab('plans');
+      showToast('Semana completa de treinos colocada na sua Agenda! Você pode ajustar dias e exercícios a qualquer hora.');
     } catch (err) {
       showToast(err.message);
     }
@@ -110,33 +196,91 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
     setMessages([]);
   };
 
-  const handleCreateManualPlan = async (e) => {
-    e.preventDefault();
-    const exercises = planForm.exercisesText
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [name, sets = '3', reps = '12', rest = '60s', notes = ''] = line.split('|').map((s) => s.trim());
-        return { name, sets, reps, rest, notes };
-      });
+  const openNewPlanModal = (defaultDayKey = 1) => {
+    setPlanForm({
+      title: '',
+      sport: 'Musculação',
+      days: defaultDayKey !== null ? [defaultDayKey] : [1],
+      duration_min: 45,
+      intensity: 'Moderada',
+      exercises: [
+        { name: 'Agachamento Livre', sets: '4', reps: '10', rest: '90s', notes: '' },
+        { name: 'Prancha Isométrica', sets: '3', reps: '45s', rest: '45s', notes: '' },
+      ],
+    });
+    setEditingPlan('new');
+  };
+
+  const openEditPlanModal = (plan) => {
+    setPlanForm({
+      title: plan.title,
+      sport: plan.sport || 'Musculação',
+      days: parsePlanDays(plan.day_of_week),
+      duration_min: plan.duration_min || 45,
+      intensity: plan.intensity || 'Moderada',
+      exercises:
+        Array.isArray(plan.exercises) && plan.exercises.length
+          ? plan.exercises.map((ex) => ({
+              name: ex.name || '',
+              sets: ex.sets || '3',
+              reps: ex.reps || '12',
+              rest: ex.rest || '60s',
+              notes: ex.notes || '',
+            }))
+          : [EMPTY_EXERCISE()],
+    });
+    setEditingPlan(plan);
+  };
+
+  const handleQuickTogglePlanDay = async (plan, dayKey) => {
+    const current = parsePlanDays(plan.day_of_week);
+    const next = current.includes(dayKey) ? current.filter((d) => d !== dayKey) : [...current, dayKey];
+    const nextLabel = formatDaysList(next);
     try {
-      await apiFetch('/api/fitness/plans', {
-        method: 'POST',
-        body: {
-          title: planForm.title,
-          sport: planForm.sport,
-          day_of_week: planForm.day_of_week,
-          duration_min: Number(planForm.duration_min) || 45,
-          intensity: planForm.intensity,
-          exercises,
-        },
+      await apiFetch(`/api/fitness/plans/${plan.id}`, {
+        method: 'PUT',
+        body: { day_of_week: nextLabel },
       });
-      setShowPlanModal(false);
-      setPlanForm({ ...planForm, title: '' });
       await loadAll();
       onDashboardRefresh();
-      showToast('Novo treino criado!');
+      showToast(`Dias atualizados na Agenda: ${nextLabel}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleSavePlan = async (e) => {
+    e.preventDefault();
+    const cleanedExercises = (planForm.exercises || [])
+      .filter((ex) => String(ex.name || '').trim())
+      .map((ex) => ({
+        name: String(ex.name).trim(),
+        sets: String(ex.sets || '3').trim(),
+        reps: String(ex.reps || '12').trim(),
+        rest: String(ex.rest || '60s').trim(),
+        notes: String(ex.notes || '').trim(),
+      }));
+
+    const payload = {
+      title: planForm.title,
+      sport: planForm.sport,
+      day_of_week: formatDaysList(planForm.days),
+      duration_min: Number(planForm.duration_min) || 45,
+      intensity: planForm.intensity,
+      exercises: cleanedExercises,
+    };
+
+    try {
+      if (editingPlan === 'new') {
+        await apiFetch('/api/fitness/plans', { method: 'POST', body: payload });
+        showToast('Treino adicionado à sua semana e à Agenda!');
+      } else {
+        await apiFetch(`/api/fitness/plans/${editingPlan.id}`, { method: 'PUT', body: payload });
+        showToast('Treino atualizado na sua semana e na Agenda!');
+      }
+      setEditingPlan(null);
+      await loadAll();
+      onDashboardRefresh();
     } catch (err) {
       showToast(err.message);
     }
@@ -195,6 +339,7 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
   };
 
   const stats = overview?.stats || { workouts_this_week: 0, target_per_week: 4, streak_days: 0, total_workouts: 0 };
+  const plans = overview?.plans || [];
 
   return (
     <div
@@ -207,15 +352,17 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
       <header className="page-header">
         <div>
           <div className="page-eyebrow">Esportes & Desenvolvimento Físico</div>
-          <h1 className="page-title">Personal Trainer IA</h1>
-          <p className="page-subtitle">Sugestão de treinos, cobrança de consistência e acompanhamento da sua evolução.</p>
+          <h1 className="page-title">Treinos & Personal IA</h1>
+          <p className="page-subtitle">
+            Gere a semana completa de treinos com IA, sincronize na Agenda e ajuste dias e exercícios quando quiser.
+          </p>
         </div>
         <div className="header-actions">
-          <button type="button" className="btn btn-secondary" onClick={() => openLogModal(null)}>
-            <CheckCircle2 size={15} /> Registrar Treino Feito
+          <button type="button" className="btn btn-secondary" onClick={handleGenerateWeek} disabled={aiLoading}>
+            <CalendarDays size={15} /> Gerar Semana Completa IA
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setShowPlanModal(true)}>
-            <Plus size={15} /> Novo Plano
+          <button type="button" className="btn btn-primary" onClick={() => openNewPlanModal(1)}>
+            <Plus size={15} /> Novo Treino
           </button>
         </div>
       </header>
@@ -239,18 +386,18 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
           <div className="stat-hint">Treinos concluídos</div>
         </div>
         <div className="stat-card">
-          <div className="stat-label">Planos ativos</div>
-          <div className="stat-value tabular">{overview?.plans?.length || 0}</div>
-          <div className="stat-hint">Prontos para executar</div>
+          <div className="stat-label">Treinos na semana</div>
+          <div className="stat-value tabular">{plans.length}</div>
+          <div className="stat-hint">Sincronizados na Agenda</div>
         </div>
       </section>
 
       <div className="tabs" role="tablist">
+        <button type="button" className={`tab-btn ${subTab === 'plans' ? 'active' : ''}`} onClick={() => setSubTab('plans')}>
+          <CalendarDays size={15} /> Semana de Treinos ({plans.length})
+        </button>
         <button type="button" className={`tab-btn ${subTab === 'ai' ? 'active' : ''}`} onClick={() => setSubTab('ai')}>
           <Sparkles size={15} /> Personal IA
-        </button>
-        <button type="button" className={`tab-btn ${subTab === 'plans' ? 'active' : ''}`} onClick={() => setSubTab('plans')}>
-          <Dumbbell size={15} /> Meus Treinos ({overview?.plans?.length || 0})
         </button>
         <button type="button" className={`tab-btn ${subTab === 'progress' ? 'active' : ''}`} onClick={() => setSubTab('progress')}>
           <TrendingUp size={15} /> Evolução & Histórico
@@ -260,6 +407,211 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
         </button>
       </div>
 
+      {/* ==========================================
+          TAB 1: SEMANA DE TREINOS (AJUSTAR DIAS & EXERCÍCIOS)
+          ========================================== */}
+      {subTab === 'plans' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* Visual 7-day Workout Week Strip */}
+          <section className="card">
+            <div className="section-header">
+              <h2 className="section-title">
+                <CalendarDays size={18} style={{ color: 'var(--accent-fitness)' }} /> Sua Semana de Exercícios na Agenda
+              </h2>
+              <button type="button" className="btn btn-soft btn-sm" onClick={handleGenerateWeek} disabled={aiLoading}>
+                <Sparkles size={14} /> Recriar semana com IA
+              </button>
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
+                gap: 10,
+              }}
+            >
+              {WEEKDAY_OPTIONS.map((day) => {
+                const dayPlans = plans.filter((p) => parsePlanDays(p.day_of_week).includes(day.key));
+                return (
+                  <div
+                    key={day.key}
+                    className="card-subtle"
+                    style={{
+                      padding: '10px 11px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 7,
+                      minHeight: 106,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: '0.8rem', color: dayPlans.length ? 'var(--accent-fitness)' : 'var(--text-muted)' }}>
+                        {day.full}
+                      </strong>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 24, height: 24, borderRadius: 7 }}
+                        title={`Adicionar treino na ${day.full}`}
+                        onClick={() => openNewPlanModal(day.key)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                    {dayPlans.length === 0 ? (
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Descanso</span>
+                    ) : (
+                      dayPlans.map((dp) => (
+                        <button
+                          key={`${day.key}-${dp.id}`}
+                          type="button"
+                          onClick={() => openEditPlanModal(dp)}
+                          style={{
+                            border: 'none',
+                            borderRadius: 8,
+                            padding: '6px 7px',
+                            background: 'var(--accent-fitness-soft)',
+                            color: 'var(--accent-fitness)',
+                            textAlign: 'left',
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            lineHeight: 1.25,
+                          }}
+                          title="Clique para editar treino e exercícios"
+                        >
+                          {dp.title}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Detailed Editable Plan Cards */}
+          <div className="grid-2">
+            {!plans.length ? (
+              <div className="card" style={{ gridColumn: '1 / -1' }}>
+                <div className="empty-state">
+                  <Dumbbell size={28} style={{ color: 'var(--accent-fitness)' }} />
+                  <div className="empty-state-title">Nenhum treino programado na semana</div>
+                  <p style={{ margin: '0 0 14px', fontSize: '0.88rem' }}>
+                    Peça ao Personal IA para criar sua semana completa de exercícios e colocar tudo na Agenda automaticamente!
+                  </p>
+                  <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-primary" onClick={handleGenerateWeek} disabled={aiLoading}>
+                      <Sparkles size={15} /> Gerar Semana Completa IA
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={() => openNewPlanModal(1)}>
+                      <Plus size={15} /> Criar Manualmente
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              plans.map((plan) => {
+                const activeDays = parsePlanDays(plan.day_of_week);
+                return (
+                  <div key={plan.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: '1.05rem' }}>{plan.title}</h3>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 3 }}>
+                          {plan.sport} · {plan.duration_min} min · {plan.intensity}
+                        </div>
+                      </div>
+                      {Boolean(plan.ai_generated) && <span className="badge badge-ok">IA</span>}
+                    </div>
+
+                    {/* 1-click Weekday adjuster synced with Agenda */}
+                    <div>
+                      <div style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 6 }}>
+                        Dias na Agenda (toque para ajustar):
+                      </div>
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                        {WEEKDAY_OPTIONS.map((d) => {
+                          const on = activeDays.includes(d.key);
+                          return (
+                            <button
+                              key={d.key}
+                              type="button"
+                              onClick={() => handleQuickTogglePlanDay(plan, d.key)}
+                              style={{
+                                border: on ? '1px solid var(--accent-fitness)' : '1px solid var(--border-subtle)',
+                                background: on ? 'var(--accent-fitness)' : 'var(--bg-subtle)',
+                                color: on ? '#fff' : 'var(--text-secondary)',
+                                borderRadius: 8,
+                                padding: '4px 8px',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                              }}
+                            >
+                              {d.short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+                      {(plan.exercises || []).map((ex, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '8px 10px',
+                            borderRadius: 9,
+                            background: 'var(--bg-subtle)',
+                            fontSize: '0.84rem',
+                          }}
+                        >
+                          <div>
+                            <strong>{ex.name}</strong>
+                            {ex.notes && <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>{ex.notes}</div>}
+                          </div>
+                          <div className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                            <strong>{ex.sets}×{ex.reps}</strong>
+                            {ex.rest && ex.rest !== '-' && <div style={{ fontSize: '0.72rem' }}>Desc. {ex.rest}</div>}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, paddingTop: 4, flexWrap: 'wrap' }}>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => openLogModal(plan)}>
+                        <CheckCircle2 size={14} /> Concluir hoje
+                      </button>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditPlanModal(plan)}>
+                          <Pencil size={13} /> Editar
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger-ghost btn-sm"
+                          onClick={async () => {
+                            if (!window.confirm(`Remover "${plan.title}" da sua semana?`)) return;
+                            await apiFetch(`/api/fitness/plans/${plan.id}`, { method: 'DELETE' });
+                            await loadAll();
+                            onDashboardRefresh();
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==========================================
+          TAB 2: PERSONAL IA
+          ========================================== */}
       {subTab === 'ai' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="card" style={{ padding: '14px 18px', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -268,10 +620,13 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
               style={{ flex: 1, minWidth: 220 }}
               value={focusPrompt}
               onChange={(e) => setFocusPrompt(e.target.value)}
-              placeholder="Foco opcional (ex: pernas 40min, corrida 5km)..."
+              placeholder="Foco opcional (ex: 4 dias foco glúteos + 2 corridas, treinos de 40min)..."
             />
-            <button type="button" className="btn btn-primary" disabled={aiLoading} onClick={handleGenerateWorkout}>
-              <Sparkles size={15} /> Gerar Treino IA
+            <button type="button" className="btn btn-primary" disabled={aiLoading} onClick={handleGenerateWeek}>
+              <CalendarDays size={15} /> Gerar Semana Completa IA
+            </button>
+            <button type="button" className="btn btn-secondary" disabled={aiLoading} onClick={handleGenerateWorkout}>
+              <Sparkles size={15} /> Treino Único
             </button>
             <button type="button" className="btn btn-soft" disabled={aiLoading} onClick={handleCheckin}>
               <Flame size={15} /> Cobrar Evolução
@@ -280,15 +635,15 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
 
           <AiChatPanel
             title="Assistente Personal Trainer (Gemini)"
-            subtitle="Sugere treinos, pergunta como está sua evolução e cobra disciplina."
+            subtitle="Monta sua semana inteira de treinos direto na Agenda, cobra disciplina e acompanha sua evolução."
             messages={messages}
             loading={aiLoading}
             hasApiKey={hasApiKey}
             geminiModel={geminiModel}
-            placeholder="Conte como foi seu treino, peça ajustes de carga ou pergunte o que treinar hoje..."
+            placeholder="Peça para ajustar um dia da semana, trocar um exercício, aumentar carga ou cobrar seu treino..."
             quickActions={[
+              { label: 'Montar semana inteira na Agenda', icon: <CalendarDays size={14} />, onClick: handleGenerateWeek },
               { label: 'Me cobre hoje!', icon: <Flame size={14} />, onClick: handleCheckin },
-              { label: 'Sugerir treino para hoje', icon: <Dumbbell size={14} />, onClick: handleGenerateWorkout },
               {
                 label: 'Avaliar minha evolução',
                 icon: <TrendingUp size={14} />,
@@ -299,87 +654,15 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
             onSend={handleSendChat}
             onClear={handleClearChat}
             onSaveWorkoutPlan={handleSaveAiPlan}
+            onApplyWeeklyWorkoutPlan={handleApplyWeeklyWorkouts}
             onOpenSettings={onOpenSettings}
           />
         </div>
       )}
 
-      {subTab === 'plans' && (
-        <div className="grid-2">
-          {!overview?.plans?.length ? (
-            <div className="card" style={{ gridColumn: '1 / -1' }}>
-              <div className="empty-state">
-                <Dumbbell size={28} style={{ color: 'var(--accent-fitness)' }} />
-                <div className="empty-state-title">Nenhum plano de treino salvo</div>
-                <p style={{ margin: '0 0 14px', fontSize: '0.88rem' }}>
-                  Peça ao Personal IA para gerar seu treino ou cadastre manualmente.
-                </p>
-                <button type="button" className="btn btn-primary" onClick={() => setSubTab('ai')}>
-                  <Sparkles size={15} /> Gerar com Personal IA
-                </button>
-              </div>
-            </div>
-          ) : (
-            overview.plans.map((plan) => (
-              <div key={plan.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: '1.05rem' }}>{plan.title}</h3>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 3 }}>
-                      {plan.sport} · {plan.day_of_week} · {plan.duration_min} min · {plan.intensity}
-                    </div>
-                  </div>
-                  {Boolean(plan.ai_generated) && <span className="badge badge-ok">IA</span>}
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-                  {(plan.exercises || []).map((ex, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '8px 10px',
-                        borderRadius: 9,
-                        background: 'var(--bg-subtle)',
-                        fontSize: '0.84rem',
-                      }}
-                    >
-                      <div>
-                        <strong>{ex.name}</strong>
-                        {ex.notes && <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>{ex.notes}</div>}
-                      </div>
-                      <div className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
-                        <strong>{ex.sets}×{ex.reps}</strong>
-                        {ex.rest && ex.rest !== '-' && <div style={{ fontSize: '0.72rem' }}>Desc. {ex.rest}</div>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, paddingTop: 4 }}>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => openLogModal(plan)}>
-                    <CheckCircle2 size={14} /> Concluir hoje
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger-ghost btn-sm"
-                    onClick={async () => {
-                      await apiFetch(`/api/fitness/plans/${plan.id}`, { method: 'DELETE' });
-                      await loadAll();
-                      onDashboardRefresh();
-                    }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
+      {/* ==========================================
+          TAB 3: EVOLUÇÃO & HISTÓRICO
+          ========================================== */}
       {subTab === 'progress' && (
         <div className="grid-main-side">
           <section className="card">
@@ -391,7 +674,7 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
             </div>
             {!overview?.logs?.length ? (
               <div className="empty-state" style={{ padding: 24 }}>
-                Nenhum treino registrado ainda. Clique em "Registrar Treino Feito" após se exercitar!
+                Nenhum treino registrado ainda. Clique em "Concluir hoje" após se exercitar!
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -518,6 +801,9 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
         </div>
       )}
 
+      {/* ==========================================
+          TAB 4: PERFIL FITNESS
+          ========================================== */}
       {subTab === 'profile' && profileForm && (
         <form className="card" onSubmit={handleSaveProfile} style={{ maxWidth: 720 }}>
           <div className="section-header">
@@ -553,7 +839,7 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
               </select>
             </div>
             <div className="form-group">
-              <label className="form-label">Meta de treinos por semana</label>
+              <label className="form-label">Quantos dias quer treinar por semana</label>
               <input
                 type="number"
                 min="1"
@@ -683,19 +969,19 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
         </div>
       )}
 
-      {/* Modal: Create Manual Plan */}
-      {showPlanModal && (
-        <div className="modal-backdrop" onClick={() => setShowPlanModal(false)}>
-          <form className="modal-panel" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateManualPlan}>
+      {/* Modal: Create / Edit Plan (Interactive Weekday Chips + Exercise Rows) */}
+      {editingPlan && (
+        <div className="modal-backdrop" onClick={() => setEditingPlan(null)}>
+          <form className="modal-panel" style={{ maxWidth: 660 }} onClick={(e) => e.stopPropagation()} onSubmit={handleSavePlan}>
             <div className="modal-header">
-              <h2 className="modal-title">Criar Plano de Treino</h2>
-              <button type="button" className="icon-btn" onClick={() => setShowPlanModal(false)}>
+              <h2 className="modal-title">{editingPlan === 'new' ? 'Novo Treino' : 'Editar Treino & Dias'}</h2>
+              <button type="button" className="icon-btn" onClick={() => setEditingPlan(null)}>
                 <X size={16} />
               </button>
             </div>
             <div className="form-grid">
               <div className="form-group full">
-                <label className="form-label">Título</label>
+                <label className="form-label">Título do treino *</label>
                 <input
                   className="input"
                   value={planForm.title}
@@ -712,47 +998,185 @@ export default function WorkoutsPage({ hasApiKey, geminiModel, onOpenSettings, o
                   onChange={(e) => setPlanForm({ ...planForm, sport: e.target.value })}
                 />
               </div>
-              <div className="form-group">
-                <label className="form-label">Dias da semana</label>
-                <input
-                  className="input"
-                  value={planForm.day_of_week}
-                  onChange={(e) => setPlanForm({ ...planForm, day_of_week: e.target.value })}
-                />
+              <div className="form-group" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div>
+                  <label className="form-label">Duração (min)</label>
+                  <input
+                    type="number"
+                    className="input"
+                    value={planForm.duration_min}
+                    onChange={(e) => setPlanForm({ ...planForm, duration_min: Number(e.target.value) })}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Intensidade</label>
+                  <input
+                    className="input"
+                    value={planForm.intensity}
+                    onChange={(e) => setPlanForm({ ...planForm, intensity: e.target.value })}
+                  />
+                </div>
               </div>
-              <div className="form-group">
-                <label className="form-label">Duração estimada (min)</label>
-                <input
-                  type="number"
-                  className="input"
-                  value={planForm.duration_min}
-                  onChange={(e) => setPlanForm({ ...planForm, duration_min: Number(e.target.value) })}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Intensidade</label>
-                <input
-                  className="input"
-                  value={planForm.intensity}
-                  onChange={(e) => setPlanForm({ ...planForm, intensity: e.target.value })}
-                />
-              </div>
+
+              {/* Weekday multi-select chips */}
               <div className="form-group full">
-                <label className="form-label">Exercícios (1 por linha: Nome | Séries | Reps | Descanso)</label>
-                <textarea
-                  className="textarea"
-                  style={{ minHeight: 110 }}
-                  value={planForm.exercisesText}
-                  onChange={(e) => setPlanForm({ ...planForm, exercisesText: e.target.value })}
-                />
+                <label className="form-label">Dias da semana na Agenda</label>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {WEEKDAY_OPTIONS.map((d) => {
+                    const selected = planForm.days.includes(d.key);
+                    return (
+                      <button
+                        key={d.key}
+                        type="button"
+                        onClick={() => {
+                          const next = selected
+                            ? planForm.days.filter((k) => k !== d.key)
+                            : [...planForm.days, d.key];
+                          setPlanForm({ ...planForm, days: next });
+                        }}
+                        style={{
+                          border: selected ? '1px solid var(--accent-fitness)' : '1px solid var(--border-subtle)',
+                          background: selected ? 'var(--accent-fitness)' : 'var(--bg-subtle)',
+                          color: selected ? '#fff' : 'var(--text-primary)',
+                          borderRadius: 9,
+                          padding: '6px 11px',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {d.full}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Interactive Exercise Rows */}
+              <div className="form-group full">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <label className="form-label">Exercícios ({planForm.exercises.length})</label>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={() => setPlanForm({ ...planForm, exercises: [...planForm.exercises, EMPTY_EXERCISE()] })}
+                  >
+                    <Plus size={13} /> Adicionar Exercício
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {planForm.exercises.map((ex, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: '10px',
+                        borderRadius: 10,
+                        background: 'var(--bg-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          className="input"
+                          style={{ flex: 2 }}
+                          placeholder="Nome do exercício"
+                          value={ex.name}
+                          onChange={(e) =>
+                            setPlanForm({
+                              ...planForm,
+                              exercises: planForm.exercises.map((item, i) =>
+                                i === idx ? { ...item, name: e.target.value } : item
+                              ),
+                            })
+                          }
+                        />
+                        <input
+                          className="input"
+                          style={{ width: 64 }}
+                          placeholder="Sér."
+                          title="Séries"
+                          value={ex.sets}
+                          onChange={(e) =>
+                            setPlanForm({
+                              ...planForm,
+                              exercises: planForm.exercises.map((item, i) =>
+                                i === idx ? { ...item, sets: e.target.value } : item
+                              ),
+                            })
+                          }
+                        />
+                        <input
+                          className="input"
+                          style={{ width: 78 }}
+                          placeholder="Reps"
+                          title="Repetições ou tempo"
+                          value={ex.reps}
+                          onChange={(e) =>
+                            setPlanForm({
+                              ...planForm,
+                              exercises: planForm.exercises.map((item, i) =>
+                                i === idx ? { ...item, reps: e.target.value } : item
+                              ),
+                            })
+                          }
+                        />
+                        <input
+                          className="input"
+                          style={{ width: 72 }}
+                          placeholder="Desc."
+                          title="Descanso"
+                          value={ex.rest}
+                          onChange={(e) =>
+                            setPlanForm({
+                              ...planForm,
+                              exercises: planForm.exercises.map((item, i) =>
+                                i === idx ? { ...item, rest: e.target.value } : item
+                              ),
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 32, height: 32, flexShrink: 0 }}
+                          title="Remover exercício"
+                          onClick={() =>
+                            setPlanForm({
+                              ...planForm,
+                              exercises: planForm.exercises.filter((_, i) => i !== idx),
+                            })
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                      <input
+                        className="input"
+                        style={{ fontSize: '0.8rem', padding: '6px 10px' }}
+                        placeholder="Observação / carga / dica técnica (opcional)"
+                        value={ex.notes || ''}
+                        onChange={(e) =>
+                          setPlanForm({
+                            ...planForm,
+                            exercises: planForm.exercises.map((item, i) =>
+                              i === idx ? { ...item, notes: e.target.value } : item
+                            ),
+                          })
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
             <div className="modal-footer">
-              <button type="button" className="btn btn-secondary" onClick={() => setShowPlanModal(false)}>
+              <button type="button" className="btn btn-secondary" onClick={() => setEditingPlan(null)}>
                 Cancelar
               </button>
               <button type="submit" className="btn btn-primary">
-                Salvar Plano
+                Salvar na Semana & Agenda
               </button>
             </div>
           </form>

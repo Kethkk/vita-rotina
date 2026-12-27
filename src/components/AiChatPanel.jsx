@@ -65,6 +65,7 @@ export default function AiChatPanel({
   onSend,
   onClear,
   onSaveWorkoutPlan,
+  onApplyWeeklyWorkoutPlan,
   onApplyMealPlan,
   onApplySkincareRoutine,
   onOpenSettings,
@@ -89,6 +90,11 @@ export default function AiChatPanel({
 
   const handleSaveWorkout = async (msgId, plan) => {
     await onSaveWorkoutPlan(plan);
+    setSavedIds((prev) => ({ ...prev, [msgId]: true }));
+  };
+
+  const handleApplyWeeklyWorkouts = async (msgId, plans, replace) => {
+    await onApplyWeeklyWorkoutPlan(plans, replace);
     setSavedIds((prev) => ({ ...prev, [msgId]: true }));
   };
 
@@ -189,6 +195,69 @@ export default function AiChatPanel({
           messages.map((m) => (
             <div key={m.id} className={`chat-bubble ${m.role}`}>
               {renderFormattedText(m.content)}
+
+              {m.metadata?.weekly_workout_plan && onApplyWeeklyWorkoutPlan && (
+                <div className="ai-plan-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                    <strong>Programação Semanal de Treinos</strong>
+                    <span className="badge badge-accent tabular">
+                      {m.metadata.weekly_workout_plan.length} treinos na semana
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+                    {m.metadata.weekly_workout_plan.map((wp, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: '9px 11px',
+                          borderRadius: 10,
+                          background: 'var(--bg-subtle)',
+                          fontSize: '0.82rem',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                          <strong>
+                            {wp.day_of_week} — {wp.title}
+                          </strong>
+                          <span className="badge badge-neutral">
+                            {wp.sport} · {wp.duration_min} min
+                          </span>
+                        </div>
+                        <div style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                          {(wp.exercises || [])
+                            .map((ex) => `${ex.name} (${ex.sets}×${ex.reps})`)
+                            .join(' · ')}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={savedIds[m.id]}
+                      onClick={() => handleApplyWeeklyWorkouts(m.id, m.metadata.weekly_workout_plan, true)}
+                    >
+                      {savedIds[m.id] ? (
+                        <>
+                          <Check size={14} /> Semana salva na Agenda!
+                        </>
+                      ) : (
+                        'Colocar semana na Agenda (Substituir)'
+                      )}
+                    </button>
+                    {!savedIds[m.id] && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleApplyWeeklyWorkouts(m.id, m.metadata.weekly_workout_plan, false)}
+                      >
+                        Adicionar aos treinos atuais
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {m.metadata?.workout_plan && onSaveWorkoutPlan && (
                 <div className="ai-plan-card">

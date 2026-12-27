@@ -190,6 +190,7 @@ const DEFAULT_SETTINGS = {
   user_name: '',
   gemini_model: 'gemini-3.5-flash-lite',
   theme: 'light',
+  calendar_default_view: 'week',
   fitness_profile: JSON.stringify({
     goal: 'Condicionamento físico e força',
     sports: 'Musculação e Corrida',
