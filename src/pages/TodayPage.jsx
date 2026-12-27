@@ -15,6 +15,8 @@ import {
   ChevronRight,
   CalendarDays,
   AlertTriangle,
+  CheckSquare,
+  Plus,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -33,6 +35,7 @@ import {
 const WEEKDAYS_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
 const CATEGORY_FILTERS = [
+  { id: 'tasks', label: 'Tarefas & Notas', color: 'var(--accent-tasks)', bg: 'var(--accent-tasks-soft)' },
   { id: 'workout', label: 'Exercícios', color: 'var(--accent-fitness)', bg: 'var(--accent-fitness-soft)' },
   { id: 'shopping', label: 'Comprar mais', color: 'var(--accent-nutrition)', bg: 'var(--accent-nutrition-soft)' },
   { id: 'expiry', label: 'Validade / Vence', color: 'var(--status-danger)', bg: 'var(--status-danger-soft)' },
@@ -88,8 +91,10 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
   const [viewMode, setViewMode] = useState('month'); // 'month' | 'week'
   const [cursorDate, setCursorDate] = useState(() => todayISO());
   const [selectedDate, setSelectedDate] = useState(() => todayISO());
+  const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [calEvents, setCalEvents] = useState([]);
   const [activeFilters, setActiveFilters] = useState({
+    tasks: true,
     workout: true,
     shopping: true,
     expiry: true,
@@ -126,7 +131,7 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
 
   const eventsByDate = useMemo(() => {
     const map = new Map();
-    const priority = { expiry: 0, shopping: 1, workout: 2, skincare: 3, medications: 4 };
+    const priority = { expiry: 0, shopping: 1, tasks: 2, workout: 3, skincare: 4, medications: 5 };
     const filtered = calEvents
       .filter((ev) => activeFilters[ev.category])
       .sort((a, b) => (priority[a.category] ?? 9) - (priority[b.category] ?? 9));
@@ -240,8 +245,36 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
     }
   };
 
+  const tasksInfo = data.tasks || { pending_count: 0, due_today_count: 0, overdue_count: 0, focus_list: [] };
+
+  const handleToggleTaskId = async (taskId) => {
+    try {
+      await apiFetch(`/api/tasks/${taskId}/toggle`, { method: 'POST' });
+      await onRefresh();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleQuickAddDayTask = async (e) => {
+    e.preventDefault();
+    if (!quickTaskTitle.trim()) return;
+    try {
+      await apiFetch('/api/tasks', {
+        method: 'POST',
+        body: { title: quickTaskTitle.trim(), due_date: selectedDate, category: 'Pessoal', priority: 'media' },
+      });
+      setQuickTaskTitle('');
+      await onRefresh();
+      showToast(`Tarefa adicionada em ${formatDateBR(selectedDate)}!`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
   const navigateForEvent = (ev) => {
     if (ev.category === 'workout') return onNavigate('workouts');
+    if (ev.category === 'tasks') return onNavigate('tasks');
     if (ev.category === 'skincare' || ev.category === 'expiry' || ev.kind === 'skincare_restock') {
       return onNavigate('skincare');
     }
@@ -262,7 +295,7 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
           <div className="page-eyebrow">{formatTodayLong()}</div>
           <h1 className="page-title">{getGreeting(data.user_name)}</h1>
           <p className="page-subtitle">
-            Sua agenda completa: treinos, skincare, validades e quando comprar cada produto.
+            Sua agenda completa: tarefas, treinos, skincare, validades e quando comprar cada produto.
           </p>
         </div>
         <div className="header-actions">
@@ -271,6 +304,9 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
               <KeyRound size={15} /> Conectar Gemini IA
             </button>
           )}
+          <button type="button" className="btn btn-secondary" onClick={() => onNavigate('tasks')}>
+            <CheckSquare size={15} /> Tarefas & Notas
+          </button>
           <button type="button" className="btn btn-primary" onClick={() => onNavigate('workouts')}>
             <Dumbbell size={15} /> Personal IA
           </button>
@@ -515,8 +551,8 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
             </div>
 
             {selectedDayEvents.length === 0 ? (
-              <div className="empty-state" style={{ padding: '22px 12px' }}>
-                Nenhum compromisso ou alerta nesta data.
+              <div className="empty-state" style={{ padding: '18px 12px' }}>
+                Nenhum compromisso, tarefa ou alerta nesta data.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
@@ -534,25 +570,59 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
                     }}
                     onClick={() => navigateForEvent(ev)}
                   >
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span className={`cal-event-pill ${ev.category} ${ev.done ? 'done' : ''}`}>
-                          {ev.category === 'workout'
-                            ? ev.done
-                              ? 'Treino feito'
-                              : 'Treino planejado'
-                            : ev.category === 'shopping'
-                              ? 'Comprar mais'
-                              : ev.category === 'expiry'
-                                ? 'Validade'
-                                : ev.category === 'skincare'
-                                  ? 'Skincare'
-                                  : 'Remédios'}
-                        </span>
-                        <strong style={{ fontSize: '0.92rem' }}>{ev.title}</strong>
-                      </div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 3 }}>
-                        {ev.subtitle}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      {ev.kind === 'task' && ev.meta?.task_id && (
+                        <button
+                          type="button"
+                          className="check-circle"
+                          style={
+                            ev.done
+                              ? { background: 'var(--accent-tasks)', borderColor: 'var(--accent-tasks)' }
+                              : undefined
+                          }
+                          aria-label={ev.done ? 'Desmarcar tarefa' : 'Concluir tarefa'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleTaskId(ev.meta.task_id);
+                          }}
+                        >
+                          {ev.done && <Check size={13} />}
+                        </button>
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span className={`cal-event-pill ${ev.category} ${ev.done ? 'done' : ''}`}>
+                            {ev.category === 'workout'
+                              ? ev.done
+                                ? 'Treino feito'
+                                : 'Treino planejado'
+                              : ev.category === 'tasks'
+                                ? ev.kind === 'note'
+                                  ? 'Anotação'
+                                  : ev.done
+                                    ? 'Tarefa feita'
+                                    : 'Tarefa'
+                                : ev.category === 'shopping'
+                                  ? 'Comprar mais'
+                                  : ev.category === 'expiry'
+                                    ? 'Validade'
+                                    : ev.category === 'skincare'
+                                      ? 'Skincare'
+                                      : 'Remédios'}
+                          </span>
+                          <strong
+                            style={{
+                              fontSize: '0.92rem',
+                              textDecoration: ev.kind === 'task' && ev.done ? 'line-through' : 'none',
+                              opacity: ev.kind === 'task' && ev.done ? 0.68 : 1,
+                            }}
+                          >
+                            {ev.title}
+                          </strong>
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 3 }}>
+                          {ev.subtitle}
+                        </div>
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -560,6 +630,82 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
                       <ArrowRight size={15} style={{ color: 'var(--text-muted)' }} />
                     </div>
                   </div>
+                ))}
+              </div>
+            )}
+
+            {/* Quick add task right onto selected calendar date */}
+            <form
+              onSubmit={handleQuickAddDayTask}
+              style={{ display: 'flex', gap: 8, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border-subtle)' }}
+            >
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                value={quickTaskTitle}
+                onChange={(e) => setQuickTaskTitle(e.target.value)}
+                placeholder={`Adicionar tarefa para ${formatDateBR(selectedDate)}...`}
+              />
+              <button
+                type="submit"
+                className="btn btn-soft btn-sm"
+                style={{ '--module-accent': 'var(--accent-tasks)', '--module-accent-soft': 'var(--accent-tasks-soft)' }}
+                disabled={!quickTaskTitle.trim()}
+              >
+                <Plus size={14} /> Adicionar
+              </button>
+            </form>
+          </section>
+
+          {/* Pending Tasks Quick Card */}
+          <section className="card" style={{ '--module-accent': 'var(--accent-tasks)' }}>
+            <div className="section-header">
+              <h2 className="section-title" style={{ color: 'var(--accent-tasks)' }}>
+                <CheckSquare size={18} /> Tarefas & Lembretes ({tasksInfo.pending_count} pendentes)
+              </h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('tasks')}>
+                Ver tudo <ArrowRight size={14} />
+              </button>
+            </div>
+            {!tasksInfo.focus_list?.length ? (
+              <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+                Nenhuma tarefa pendente. Adicione acima ou na aba Tarefas & Anotações!
+              </p>
+            ) : (
+              <div>
+                {tasksInfo.focus_list.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`check-row ${t.completed ? 'done' : ''}`}
+                    style={{ width: '100%', textAlign: 'left', padding: '9px 11px' }}
+                    onClick={() => handleToggleTaskId(t.id)}
+                  >
+                    <span className="check-circle">{Boolean(t.completed) && <Check size={12} />}</span>
+                    <span
+                      style={{
+                        flex: 1,
+                        fontSize: '0.86rem',
+                        fontWeight: 600,
+                        textDecoration: t.completed ? 'line-through' : 'none',
+                      }}
+                    >
+                      {t.title}
+                    </span>
+                    {t.due_date && (
+                      <span
+                        className={
+                          !t.completed && t.due_date < today
+                            ? 'badge badge-danger tabular'
+                            : t.due_date === today
+                              ? 'badge badge-warn tabular'
+                              : 'badge badge-neutral tabular'
+                        }
+                      >
+                        {t.due_date === today ? 'Hoje' : formatDateBR(t.due_date)}
+                      </span>
+                    )}
+                  </button>
                 ))}
               </div>
             )}

@@ -283,6 +283,8 @@ app.get('/api/export', (_req, res) => {
     skincare_products: db.prepare('SELECT * FROM skincare_products').all(),
     medications: db.prepare('SELECT * FROM medications').all(),
     restock_history: db.prepare('SELECT * FROM restock_history').all(),
+    tasks: db.prepare('SELECT * FROM tasks').all(),
+    notes: db.prepare('SELECT * FROM notes').all(),
   };
 
   res.setHeader('Content-Disposition', `attachment; filename="vita-backup-${todayISO()}.json"`);
@@ -426,6 +428,21 @@ app.post('/api/seed-demo', (_req, res) => {
     insertMed.run('Vitamina D3', '2000 UI', 'suplemento', '["08:00"]', 42.5, 30, 6, 1, addDaysISO(today, -24), addDaysISO(today, 6), 30, 0, 'Tomar junto com o café da manhã');
     insertMed.run('Magnésio Dimalato', '350 mg', 'suplemento', '["21:30"]', 68.0, 60, 22, 1, addDaysISO(today, -38), addDaysISO(today, 22), 60, 0, 'Ajuda na recuperação muscular e sono');
     insertMed.run('Ômega 3 EPA/DHA', '1000 mg', 'suplemento', '["12:30", "20:00"]', 89.9, 60, 14, 2, addDaysISO(today, -23), addDaysISO(today, 7), 30, 0, 'Tomar com refeições principais');
+  }
+
+  const existingTasks = db.prepare('SELECT COUNT(*) as c FROM tasks').get().c;
+  if (existingTasks === 0) {
+    const insertTask = db.prepare('INSERT INTO tasks (title, notes, due_date, due_time, category, priority) VALUES (?, ?, ?, ?, ?, ?)');
+    insertTask.run('Separar marmitas da semana', 'Frango, arroz integral e legumes assados', today, '18:00', 'Casa', 'alta');
+    insertTask.run('Marcar consulta dermatologista', 'Levar lista dos ácidos atuais do app', addDaysISO(today, 2), '10:00', 'Saúde', 'media');
+    insertTask.run('Fazer pedido da farmácia', 'Conferir Vitamina D3 e Vitamina C', addDaysISO(today, 4), '', 'Compras', 'media');
+  }
+
+  const existingNotes = db.prepare('SELECT COUNT(*) as c FROM notes').get().c;
+  if (existingNotes === 0) {
+    const insertNote = db.prepare('INSERT INTO notes (title, content, color, pinned, note_date) VALUES (?, ?, ?, ?, ?)');
+    insertNote.run('Ideias de compras do mês', '- Protetor solar bastão para bolsa\n- Garrafa térmica 1L\n- Pote para marmita de vidro', 'amarelo', 1, '');
+    insertNote.run('Lembrete de metas do mês', 'Manter 4 treinos na semana, beber 2.5L de água por dia e não dormir sem limpar a pele.', 'menta', 0, '');
   }
 
   res.json({ ok: true });
@@ -595,6 +612,39 @@ app.get('/api/calendar', (req, res) => {
     }
   }
 
+  // 5. Tasks & Dated Notes
+  const datedTasks = db
+    .prepare("SELECT * FROM tasks WHERE due_date != '' AND due_date >= ? AND due_date <= ? ORDER BY completed ASC, due_time ASC, id ASC")
+    .all(start, end);
+  for (const t of datedTasks) {
+    events.push({
+      id: `task-${t.id}`,
+      date: t.due_date,
+      category: 'tasks',
+      kind: 'task',
+      title: t.due_time ? `${t.due_time} ${t.title}` : t.title,
+      subtitle: `${t.category}${t.notes ? ` · ${t.notes}` : ''}`,
+      done: Boolean(t.completed),
+      meta: { task_id: t.id, priority: t.priority, due_time: t.due_time, category: t.category },
+    });
+  }
+
+  const datedNotes = db
+    .prepare("SELECT * FROM notes WHERE note_date != '' AND note_date >= ? AND note_date <= ? ORDER BY pinned DESC, id DESC")
+    .all(start, end);
+  for (const n of datedNotes) {
+    events.push({
+      id: `note-${n.id}`,
+      date: n.note_date,
+      category: 'tasks',
+      kind: 'note',
+      title: `Nota: ${n.title}`,
+      subtitle: n.content ? n.content.slice(0, 90) : 'Anotação pessoal',
+      done: false,
+      meta: { note_id: n.id, color: n.color },
+    });
+  }
+
   res.json({ today, start, end, events });
 });
 
@@ -656,6 +706,21 @@ app.get('/api/dashboard', (_req, res) => {
   }
   todayDoses.sort((a, b) => a.time.localeCompare(b.time));
 
+  // Tasks & Notes stats
+  const allTasks = db
+    .prepare(`
+      SELECT * FROM tasks
+      ORDER BY completed ASC, CASE WHEN due_date = '' THEN 1 ELSE 0 END ASC, due_date ASC, id DESC
+    `)
+    .all();
+  const pendingTasks = allTasks.filter((t) => !t.completed);
+  const tasksDueToday = pendingTasks.filter((t) => t.due_date === today).length;
+  const tasksOverdue = pendingTasks.filter((t) => t.due_date && t.due_date < today).length;
+  const notesCount = db.prepare('SELECT COUNT(*) as c FROM notes').get().c;
+  const focusTasks = allTasks
+    .filter((t) => !t.completed || t.due_date === today)
+    .slice(0, 8);
+
   // Combined Restock Alerts (ending within 30 days)
   const restockAlerts = [
     ...skinProducts
@@ -712,7 +777,9 @@ app.get('/api/dashboard', (_req, res) => {
     allLogs.length > 0 ||
     skinProducts.length > 0 ||
     meds.length > 0 ||
-    todayMeals.length > 0;
+    todayMeals.length > 0 ||
+    allTasks.length > 0 ||
+    notesCount > 0;
 
   res.json({
     today,
@@ -748,6 +815,13 @@ app.get('/api/dashboard', (_req, res) => {
     medications: {
       today_doses: todayDoses,
       restock_cost_30d: medRestockCost30d,
+    },
+    tasks: {
+      pending_count: pendingTasks.length,
+      due_today_count: tasksDueToday,
+      overdue_count: tasksOverdue,
+      notes_count: notesCount,
+      focus_list: focusTasks,
     },
     restock_alerts: restockAlerts,
     expiring_alerts: expiringAlerts,
@@ -1793,6 +1867,167 @@ app.post('/api/medications/checkin', (req, res) => {
     db.prepare('UPDATE medications SET units_remaining = ? WHERE id = ?').run(nextUnits, mid);
     res.json({ taken: true, units_remaining: nextUnits });
   }
+});
+
+// ==========================================
+// TASKS & NOTES / TAREFAS E ANOTAÇÕES
+// ==========================================
+
+app.get('/api/tasks-notes', (_req, res) => {
+  const today = todayISO();
+  const tasks = db
+    .prepare(`
+      SELECT * FROM tasks
+      ORDER BY
+        completed ASC,
+        CASE WHEN due_date = '' THEN 1 ELSE 0 END ASC,
+        due_date ASC,
+        CASE priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END ASC,
+        id DESC
+    `)
+    .all();
+
+  const notes = db
+    .prepare('SELECT * FROM notes ORDER BY pinned DESC, updated_at DESC, id DESC')
+    .all();
+
+  const pending = tasks.filter((t) => !t.completed);
+  const completed = tasks.filter((t) => Boolean(t.completed));
+  const dueToday = pending.filter((t) => t.due_date === today).length;
+  const overdue = pending.filter((t) => t.due_date && t.due_date < today).length;
+
+  res.json({
+    today,
+    tasks,
+    notes,
+    summary: {
+      total_tasks: tasks.length,
+      pending_tasks: pending.length,
+      completed_tasks: completed.length,
+      due_today_count: dueToday,
+      overdue_count: overdue,
+      total_notes: notes.length,
+    },
+  });
+});
+
+app.post('/api/tasks', (req, res) => {
+  const { title, notes, due_date, due_time, category, priority } = req.body || {};
+  if (!title || !String(title).trim()) {
+    return res.status(400).json({ error: 'Título da tarefa é obrigatório.' });
+  }
+  const prio = ['alta', 'media', 'baixa'].includes(priority) ? priority : 'media';
+  const info = db
+    .prepare(`
+      INSERT INTO tasks (title, notes, due_date, due_time, category, priority)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      String(title).trim(),
+      String(notes || '').trim(),
+      String(due_date || '').trim(),
+      String(due_time || '').trim(),
+      String(category || 'Pessoal').trim(),
+      prio
+    );
+
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.put('/api/tasks/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Tarefa não encontrada.' });
+
+  const b = req.body || {};
+  const prio = ['alta', 'media', 'baixa'].includes(b.priority) ? b.priority : existing.priority;
+  const completed = b.completed !== undefined ? (b.completed ? 1 : 0) : existing.completed;
+  const completedAt = completed ? existing.completed_at || new Date().toISOString() : '';
+
+  db.prepare(`
+    UPDATE tasks SET
+      title = ?, notes = ?, due_date = ?, due_time = ?, category = ?, priority = ?, completed = ?, completed_at = ?
+    WHERE id = ?
+  `).run(
+    String(b.title ?? existing.title).trim(),
+    String(b.notes ?? existing.notes).trim(),
+    b.due_date !== undefined ? String(b.due_date || '').trim() : existing.due_date,
+    b.due_time !== undefined ? String(b.due_time || '').trim() : existing.due_time,
+    String(b.category ?? existing.category).trim(),
+    prio,
+    completed,
+    completedAt,
+    id
+  );
+
+  res.json({ ok: true });
+});
+
+app.post('/api/tasks/:id/toggle', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Tarefa não encontrada.' });
+
+  const nextCompleted = existing.completed ? 0 : 1;
+  const completedAt = nextCompleted ? new Date().toISOString() : '';
+  db.prepare('UPDATE tasks SET completed = ?, completed_at = ? WHERE id = ?').run(nextCompleted, completedAt, id);
+
+  res.json({ ok: true, completed: Boolean(nextCompleted) });
+});
+
+app.delete('/api/tasks/:id', (req, res) => {
+  db.prepare('DELETE FROM tasks WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/notes', (req, res) => {
+  const { title, content, color, pinned, note_date } = req.body || {};
+  if (!title || !String(title).trim()) {
+    return res.status(400).json({ error: 'Título da anotação é obrigatório.' });
+  }
+  const validColor = ['amarelo', 'coral', 'menta', 'rosa', 'azul'].includes(color) ? color : 'amarelo';
+  const info = db
+    .prepare(`
+      INSERT INTO notes (title, content, color, pinned, note_date, updated_at)
+      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `)
+    .run(
+      String(title).trim(),
+      String(content || '').trim(),
+      validColor,
+      pinned ? 1 : 0,
+      String(note_date || '').trim()
+    );
+
+  res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
+});
+
+app.put('/api/notes/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Anotação não encontrada.' });
+
+  const b = req.body || {};
+  const validColor = ['amarelo', 'coral', 'menta', 'rosa', 'azul'].includes(b.color) ? b.color : existing.color;
+  db.prepare(`
+    UPDATE notes SET
+      title = ?, content = ?, color = ?, pinned = ?, note_date = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(
+    String(b.title ?? existing.title).trim(),
+    String(b.content ?? existing.content).trim(),
+    validColor,
+    b.pinned !== undefined ? (b.pinned ? 1 : 0) : existing.pinned,
+    b.note_date !== undefined ? String(b.note_date || '').trim() : existing.note_date,
+    id
+  );
+
+  res.json({ ok: true });
+});
+
+app.delete('/api/notes/:id', (req, res) => {
+  db.prepare('DELETE FROM notes WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
 });
 
 // ==========================================

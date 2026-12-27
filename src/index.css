@@ -40,6 +40,10 @@
   --accent-settings-soft: hsl(218, 100%, 95%);
   --hero-settings: linear-gradient(135deg, #ebf3ff 0%, #e5f7ff 55%, #fff0f5 100%);
 
+  --accent-tasks: hsl(42, 92%, 40%);
+  --accent-tasks-soft: hsl(46, 100%, 92%);
+  --hero-tasks: linear-gradient(135deg, #fffbe3 0%, #fff1be 55%, #ffefe6 100%);
+
   /* Semantic Status */
   --status-danger: hsl(354, 78%, 52%);
   --status-danger-soft: hsl(354, 100%, 95%);
@@ -96,6 +100,10 @@
   --accent-settings: hsl(215, 88%, 64%);
   --accent-settings-soft: hsla(215, 88%, 62%, 0.18);
   --hero-settings: linear-gradient(135deg, hsla(215, 84%, 56%, 0.22) 0%, hsla(194, 80%, 50%, 0.14) 100%);
+
+  --accent-tasks: hsl(44, 94%, 58%);
+  --accent-tasks-soft: hsla(44, 94%, 56%, 0.18);
+  --hero-tasks: linear-gradient(135deg, hsla(44, 88%, 48%, 0.22) 0%, hsla(24, 86%, 50%, 0.14) 100%);
 
   --status-danger: hsl(355, 86%, 66%);
   --status-danger-soft: hsla(355, 82%, 58%, 0.2);
@@ -1502,4 +1510,65 @@ button {
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
   }
+}
+
+
+/* ==========================================
+   TASKS & COLORFUL STICKY NOTES
+   ========================================== */
+
+.cal-event-pill.tasks {
+  background: var(--accent-tasks-soft);
+  color: var(--accent-tasks);
+}
+
+.cal-event-pill.tasks.done {
+  background: var(--accent-tasks);
+  color: #ffffff;
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.cal-week-event.tasks {
+  background: var(--accent-tasks-soft);
+  color: var(--accent-tasks);
+}
+
+.cal-week-event.tasks.done {
+  background: var(--accent-tasks);
+  color: #ffffff;
+  opacity: 0.88;
+}
+
+.note-card {
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 170px;
+  transition: transform var(--transition), box-shadow var(--transition);
+}
+
+.note-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.note-amarelo { background: #fffbe6; border-color: #f6e08b; }
+.note-coral { background: #fff2ef; border-color: #f7c7be; }
+.note-menta { background: #ecfdf5; border-color: #b5ebd2; }
+.note-rosa { background: #fff0f7; border-color: #f6c2db; }
+.note-azul { background: #edf8ff; border-color: #bce3f7; }
+
+[data-theme='dark'] .note-amarelo { background: hsla(44, 60%, 24%, 0.35); border-color: hsla(44, 60%, 42%, 0.35); }
+[data-theme='dark'] .note-coral { background: hsla(8, 60%, 24%, 0.35); border-color: hsla(8, 60%, 42%, 0.35); }
+[data-theme='dark'] .note-menta { background: hsla(155, 55%, 22%, 0.35); border-color: hsla(155, 55%, 40%, 0.35); }
+[data-theme='dark'] .note-rosa { background: hsla(336, 55%, 24%, 0.35); border-color: hsla(336, 55%, 42%, 0.35); }
+[data-theme='dark'] .note-azul { background: hsla(195, 60%, 24%, 0.35); border-color: hsla(195, 60%, 42%, 0.35); }
+
+.mobile-bottom-nav {
+  grid-template-columns: repeat(6, 1fr);
 }

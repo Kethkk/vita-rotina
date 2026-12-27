@@ -149,6 +149,30 @@ db.exec(`
     metadata_json TEXT DEFAULT NULL,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    notes TEXT DEFAULT '',
+    due_date TEXT DEFAULT '',
+    due_time TEXT DEFAULT '',
+    category TEXT DEFAULT 'Pessoal',
+    priority TEXT DEFAULT 'media',
+    completed INTEGER DEFAULT 0,
+    completed_at TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    color TEXT DEFAULT 'amarelo',
+    pinned INTEGER DEFAULT 0,
+    note_date TEXT DEFAULT '',
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 
 function ensureColumn(table, column, definition) {

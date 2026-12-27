@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CalendarDays,
+  CheckSquare,
   Dumbbell,
   Utensils,
   Sparkles,
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from './api.js';
 import TodayPage from './pages/TodayPage.jsx';
+import TasksPage from './pages/TasksPage.jsx';
 import WorkoutsPage from './pages/WorkoutsPage.jsx';
 import NutritionPage from './pages/NutritionPage.jsx';
 import SkincarePage from './pages/SkincarePage.jsx';
@@ -17,6 +19,7 @@ import SettingsPage from './pages/SettingsPage.jsx';
 
 const NAV_ITEMS = [
   { id: 'today', label: 'Agenda', icon: CalendarDays, color: 'var(--accent-brand)', soft: 'var(--accent-brand-soft)' },
+  { id: 'tasks', label: 'Tarefas', icon: CheckSquare, color: 'var(--accent-tasks)', soft: 'var(--accent-tasks-soft)' },
   { id: 'workouts', label: 'Treinos', icon: Dumbbell, color: 'var(--accent-fitness)', soft: 'var(--accent-fitness-soft)' },
   { id: 'nutrition', label: 'Nutrição', icon: Utensils, color: 'var(--accent-nutrition)', soft: 'var(--accent-nutrition-soft)' },
   { id: 'skincare', label: 'Skincare', icon: Sparkles, color: 'var(--accent-skincare)', soft: 'var(--accent-skincare-soft)' },
@@ -69,8 +72,10 @@ export default function App() {
   const medAlertCount = (dashboard?.restock_alerts || []).filter(
     (a) => a.item_type === 'medication' && a.days_left <= 14
   ).length;
+  const taskAlertCount = (dashboard?.tasks?.due_today_count || 0) + (dashboard?.tasks?.overdue_count || 0);
 
   const badgeFor = (id) => {
+    if (id === 'tasks' && taskAlertCount > 0) return taskAlertCount;
     if (id === 'skincare' && skinAlertCount > 0) return skinAlertCount;
     if (id === 'medications' && medAlertCount > 0) return medAlertCount;
     return 0;
@@ -162,6 +167,9 @@ export default function App() {
               onNavigate={setPage}
               showToast={showToast}
             />
+          )}
+          {page === 'tasks' && (
+            <TasksPage onDashboardRefresh={refreshDashboard} showToast={showToast} />
           )}
           {page === 'workouts' && (
             <WorkoutsPage
