@@ -33,6 +33,31 @@ export function formatDaysLeft(days) {
   return `Acaba em ${days} dias`;
 }
 
+export function formatExpiryDays(days) {
+  if (days === null || days === undefined) return '';
+  if (days < 0) return `Venceu há ${Math.abs(days)}d`;
+  if (days === 0) return 'Vence hoje';
+  if (days === 1) return 'Vence amanhã';
+  return `Vence em ${days} dias`;
+}
+
+export function expiryBadgeClass(expiryStatus) {
+  if (expiryStatus === 'vencido' || expiryStatus === 'vence_breve') return 'badge badge-danger';
+  if (expiryStatus === 'vence_atencao') return 'badge badge-warn';
+  return 'badge badge-neutral';
+}
+
+export function formatDateLongBR(isoDate) {
+  if (!isoDate) return '';
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  return new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  }).format(d);
+}
+
 export function statusBadgeClass(status) {
   if (status === 'acabou' || status === 'critico') return 'badge badge-danger';
   if (status === 'atencao') return 'badge badge-warn';

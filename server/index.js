@@ -18,6 +18,11 @@ import {
   buildNutritionContext,
   buildSkincareContext,
 } from './gemini.js';
+import {
+  ACTIVES_CATALOG,
+  inferActiveGroup,
+  analyzeSkincareActives,
+} from './skincareAnalysis.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +34,17 @@ const PORT = Number(process.env.PORT || 3080);
 
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
+
+function normalizeActivesList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((a) => a && String(a.name || '').trim())
+    .map((a) => ({
+      name: String(a.name).trim(),
+      concentration: String(a.concentration || '').trim(),
+      group: inferActiveGroup(a.name, a.group),
+    }));
+}
 
 function enrichInventoryItem(item) {
   const daysLeft = daysUntil(item.run_out_date);
@@ -53,6 +69,55 @@ function enrichInventoryItem(item) {
     status,
     monthly_cost: monthlyCost,
   };
+}
+
+function enrichSkincareItem(item) {
+  const base = enrichInventoryItem(item);
+  let actives = [];
+  try {
+    actives = normalizeActivesList(JSON.parse(item.actives_json || '[]'));
+  } catch {
+    actives = [];
+  }
+  const expDate = String(item.expiration_date || '').trim();
+  const daysUntilExpiry = expDate ? daysUntil(expDate) : null;
+  let expiryStatus = 'none';
+  if (daysUntilExpiry !== null) {
+    if (daysUntilExpiry <= 0) expiryStatus = 'vencido';
+    else if (daysUntilExpiry <= 30) expiryStatus = 'vence_breve';
+    else if (daysUntilExpiry <= 60) expiryStatus = 'vence_atencao';
+    else expiryStatus = 'ok';
+  }
+  return {
+    ...base,
+    expiration_date: expDate,
+    days_until_expiry: daysUntilExpiry,
+    expiry_status: expiryStatus,
+    actives,
+  };
+}
+
+function parseWorkoutWeekdays(dayStr) {
+  const s = String(dayStr || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!s) return [];
+  if (s.includes('todos') || s.includes('diario') || s.includes('todo dia')) {
+    return [0, 1, 2, 3, 4, 5, 6];
+  }
+  if (s.includes('segunda a sexta') || s.includes('seg a sex')) {
+    return [1, 2, 3, 4, 5];
+  }
+  const days = new Set();
+  if (/\bdom/.test(s)) days.add(0);
+  if (/\bseg/.test(s)) days.add(1);
+  if (/\bter/.test(s)) days.add(2);
+  if (/\bqua/.test(s)) days.add(3);
+  if (/\bqui/.test(s)) days.add(4);
+  if (/\bsex/.test(s)) days.add(5);
+  if (/\bsab/.test(s)) days.add(6);
+  return [...days];
 }
 
 function computeStreak(logDates) {
@@ -282,13 +347,74 @@ app.post('/api/seed-demo', (_req, res) => {
   const existingSkincare = db.prepare('SELECT COUNT(*) as c FROM skincare_products').get().c;
   if (existingSkincare === 0) {
     const insertSkin = db.prepare(`
-      INSERT INTO skincare_products (name, brand, category, routine_period, step_order, price, start_date, run_out_date, estimated_duration_days, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO skincare_products (name, brand, category, routine_period, step_order, price, start_date, run_out_date, expiration_date, estimated_duration_days, notes, actives_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insertSkin.run('Gel de Limpeza Suave', 'CeraVe', 'Limpeza', 'ambos', 1, 79.9, addDaysISO(today, -50), addDaysISO(today, 12), 62, 'Usar 1 pump manhã e noite');
-    insertSkin.run('Sérum Vitamina C 10%', 'Principia', 'Sérum', 'manha', 2, 59.0, addDaysISO(today, -40), addDaysISO(today, 5), 45, 'Aplicar antes do protetor solar');
-    insertSkin.run('Protetor Solar FPS 60 Toque Seco', 'La Roche-Posay', 'Protetor Solar', 'manha', 3, 94.9, addDaysISO(today, -20), addDaysISO(today, 25), 45, 'Reaplicar ao meio-dia');
-    insertSkin.run('Hidratante Reparador', 'Creamy', 'Hidratante', 'noite', 2, 64.9, addDaysISO(today, -35), addDaysISO(today, 18), 53, 'Camada generosa à noite');
+    insertSkin.run(
+      'Gel de Limpeza Suave',
+      'CeraVe',
+      'Limpeza',
+      'ambos',
+      1,
+      79.9,
+      addDaysISO(today, -50),
+      addDaysISO(today, 12),
+      addDaysISO(today, 140),
+      62,
+      'Usar 1 pump manhã e noite',
+      JSON.stringify([
+        { name: 'Ceramidas', concentration: '', group: 'Barreira' },
+        { name: 'Ácido Hialurônico', concentration: '', group: 'Hidratação' },
+      ])
+    );
+    insertSkin.run(
+      'Sérum Vitamina C 10%',
+      'Principia',
+      'Sérum',
+      'manha',
+      2,
+      59.0,
+      addDaysISO(today, -40),
+      addDaysISO(today, 5),
+      addDaysISO(today, 22),
+      45,
+      'Aplicar antes do protetor solar',
+      JSON.stringify([
+        { name: 'Vitamina C', concentration: '10%', group: 'Vitamina C' },
+        { name: 'Ácido Ferúlico', concentration: '0.5%', group: 'Antioxidante' },
+      ])
+    );
+    insertSkin.run(
+      'Protetor Solar FPS 60 Toque Seco',
+      'La Roche-Posay',
+      'Protetor Solar',
+      'manha',
+      3,
+      94.9,
+      addDaysISO(today, -20),
+      addDaysISO(today, 25),
+      addDaysISO(today, 190),
+      45,
+      'Reaplicar ao meio-dia',
+      JSON.stringify([{ name: 'Niacinamida', concentration: '', group: 'Niacinamida' }])
+    );
+    insertSkin.run(
+      'Hidratante Reparador',
+      'Creamy',
+      'Hidratante',
+      'noite',
+      2,
+      64.9,
+      addDaysISO(today, -35),
+      addDaysISO(today, 18),
+      addDaysISO(today, 95),
+      53,
+      'Camada generosa à noite',
+      JSON.stringify([
+        { name: 'Ceramidas', concentration: '', group: 'Barreira' },
+        { name: 'Pantenol (B5)', concentration: '5%', group: 'Barreira' },
+      ])
+    );
   }
 
   const existingMeds = db.prepare('SELECT COUNT(*) as c FROM medications').get().c;
@@ -306,8 +432,171 @@ app.post('/api/seed-demo', (_req, res) => {
 });
 
 // ==========================================
-// DASHBOARD (HOJE)
+// DASHBOARD & UNIFIED CALENDAR (AGENDA)
 // ==========================================
+
+app.get('/api/calendar', (req, res) => {
+  const today = todayISO();
+  const start = String(req.query.start || addDaysISO(today, -15)).slice(0, 10);
+  const end = String(req.query.end || addDaysISO(today, 45)).slice(0, 10);
+
+  const startMs = new Date(`${start}T12:00:00Z`).getTime();
+  const endMs = new Date(`${end}T12:00:00Z`).getTime();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
+    return res.status(400).json({ error: 'Intervalo de datas inválido.' });
+  }
+  const dayCount = Math.min(90, Math.round((endMs - startMs) / 86400000) + 1);
+
+  const plans = db.prepare('SELECT * FROM workout_plans WHERE active = 1 ORDER BY id ASC').all();
+  const logs = db
+    .prepare('SELECT * FROM workout_logs WHERE date >= ? AND date <= ? ORDER BY date ASC, id ASC')
+    .all(start, end);
+  const skinRaw = db
+    .prepare('SELECT * FROM skincare_products WHERE active = 1 ORDER BY step_order ASC, id ASC')
+    .all();
+  const skinProducts = skinRaw.map(enrichSkincareItem);
+  const medsRaw = db.prepare('SELECT * FROM medications WHERE active = 1 ORDER BY run_out_date ASC').all();
+  const meds = medsRaw.map((m) => ({
+    ...enrichInventoryItem(m),
+    schedules: JSON.parse(m.schedules_json || '["08:00"]'),
+  }));
+
+  const skinCheckins = db
+    .prepare('SELECT date, product_id, period FROM skincare_checkins WHERE date >= ? AND date <= ?')
+    .all(start, end);
+  const medCheckins = db
+    .prepare('SELECT date, medication_id, schedule_time FROM medication_checkins WHERE date >= ? AND date <= ?')
+    .all(start, end);
+
+  const events = [];
+
+  // 1. Logged completed workouts
+  const loggedKeys = new Set();
+  for (const log of logs) {
+    loggedKeys.add(`${log.date}:${log.plan_id || log.title}`);
+    events.push({
+      id: `wlog-${log.id}`,
+      date: log.date,
+      category: 'workout',
+      kind: 'workout_done',
+      title: log.title,
+      subtitle: `${log.sport} · ${log.duration_min} min (Concluído)`,
+      done: true,
+      meta: { sport: log.sport, duration_min: log.duration_min, feeling: log.feeling, notes: log.notes },
+    });
+  }
+
+  // 2. Scheduled workout days from active plans
+  const parsedPlans = plans.map((p) => ({
+    ...p,
+    weekdays: parseWorkoutWeekdays(p.day_of_week),
+  }));
+
+  const morningCount = skinProducts.filter((p) => p.routine_period === 'manha' || p.routine_period === 'ambos').length;
+  const nightCount = skinProducts.filter((p) => p.routine_period === 'noite' || p.routine_period === 'ambos').length;
+  const activeDailyMeds = meds.filter((m) => m.med_type !== 'sos');
+  const dailyDosesTotal = activeDailyMeds.reduce((sum, m) => sum + (m.schedules?.length || 0), 0);
+
+  for (let i = 0; i < dayCount; i++) {
+    const d = new Date(startMs + i * 86400000);
+    const iso = d.toISOString().slice(0, 10);
+    const dow = d.getUTCDay(); // 0=Dom .. 6=Sab
+
+    for (const plan of parsedPlans) {
+      if (plan.weekdays.includes(dow)) {
+        if (loggedKeys.has(`${iso}:${plan.id}`) || loggedKeys.has(`${iso}:${plan.title}`)) continue;
+        events.push({
+          id: `wplan-${plan.id}-${iso}`,
+          date: iso,
+          category: 'workout',
+          kind: 'workout_plan',
+          title: plan.title,
+          subtitle: `${plan.sport} · ${plan.duration_min} min`,
+          done: false,
+          meta: { plan_id: plan.id, sport: plan.sport, duration_min: plan.duration_min, intensity: plan.intensity },
+        });
+      }
+    }
+
+    // Skincare daily summary marker (for today and dates with checkins, or all days if user has skincare)
+    if (morningCount + nightCount > 0) {
+      const daySkinDone = skinCheckins.filter((c) => c.date === iso).length;
+      if (iso >= today || daySkinDone > 0) {
+        events.push({
+          id: `skin-day-${iso}`,
+          date: iso,
+          category: 'skincare',
+          kind: 'skincare_routine',
+          title: `Skincare (${morningCount}M / ${nightCount}N)`,
+          subtitle: daySkinDone > 0 ? `${daySkinDone}/${morningCount + nightCount} passos feitos` : 'Rotina manhã e noite',
+          done: daySkinDone >= morningCount + nightCount && morningCount + nightCount > 0,
+          meta: { done_count: daySkinDone, total: morningCount + nightCount },
+        });
+      }
+    }
+
+    if (dailyDosesTotal > 0) {
+      const dayMedDone = medCheckins.filter((c) => c.date === iso).length;
+      if (iso === today || dayMedDone > 0) {
+        events.push({
+          id: `med-day-${iso}`,
+          date: iso,
+          category: 'medications',
+          kind: 'med_routine',
+          title: `Remédios (${dayMedDone}/${dailyDosesTotal})`,
+          subtitle: dayMedDone >= dailyDosesTotal ? 'Todas as doses tomadas' : 'Doses do dia',
+          done: dayMedDone >= dailyDosesTotal,
+          meta: { done_count: dayMedDone, total: dailyDosesTotal },
+        });
+      }
+    }
+  }
+
+  // 3. Skincare restock (run_out_date) & expiration (expiration_date)
+  for (const p of skinProducts) {
+    if (p.run_out_date && p.run_out_date >= start && p.run_out_date <= end) {
+      events.push({
+        id: `skin-buy-${p.id}`,
+        date: p.run_out_date,
+        category: 'shopping',
+        kind: 'skincare_restock',
+        title: `Comprar: ${p.name}`,
+        subtitle: `Skincare · ${p.brand || p.category}`,
+        price: Number(p.price) || 0,
+        meta: { item_id: p.id, item_type: 'skincare', days_left: p.days_left },
+      });
+    }
+    if (p.expiration_date && p.expiration_date >= start && p.expiration_date <= end) {
+      events.push({
+        id: `skin-exp-${p.id}`,
+        date: p.expiration_date,
+        category: 'expiry',
+        kind: 'skincare_expiry',
+        title: `Vence: ${p.name}`,
+        subtitle: `Validade Skincare · ${p.brand || p.category}`,
+        meta: { item_id: p.id, item_type: 'skincare', days_until_expiry: p.days_until_expiry },
+      });
+    }
+  }
+
+  // 4. Medication restock (run_out_date)
+  for (const m of meds) {
+    if (m.run_out_date && m.run_out_date >= start && m.run_out_date <= end) {
+      events.push({
+        id: `med-buy-${m.id}`,
+        date: m.run_out_date,
+        category: 'shopping',
+        kind: 'med_restock',
+        title: `Comprar: ${m.name}`,
+        subtitle: `Remédio${m.dosage ? ` · ${m.dosage}` : ''}${m.needs_prescription ? ' · Precisa receita' : ''}`,
+        price: Number(m.price) || 0,
+        meta: { item_id: m.id, item_type: 'medication', days_left: m.days_left, needs_prescription: Boolean(m.needs_prescription) },
+      });
+    }
+  }
+
+  res.json({ today, start, end, events });
+});
 
 app.get('/api/dashboard', (_req, res) => {
   const today = todayISO();
@@ -322,7 +611,7 @@ app.get('/api/dashboard', (_req, res) => {
   const workedOutToday = allLogs.some((l) => l.date === today);
   const daysSinceLast = allLogs.length ? -daysUntil(allLogs[0].date) : null;
   const streakDays = computeStreak(allLogs.map((l) => l.date));
-  const activePlans = db.prepare('SELECT * FROM workout_plans WHERE active = 1 ORDER BY id DESC LIMIT 4').all().map((p) => ({
+  const activePlans = db.prepare('SELECT * FROM workout_plans WHERE active = 1 ORDER BY id DESC LIMIT 6').all().map((p) => ({
     ...p,
     exercises: JSON.parse(p.exercises_json || '[]'),
   }));
@@ -336,7 +625,7 @@ app.get('/api/dashboard', (_req, res) => {
 
   // Skincare stats
   const skinRaw = db.prepare('SELECT * FROM skincare_products WHERE active = 1 ORDER BY step_order ASC, id ASC').all();
-  const skinProducts = skinRaw.map(enrichInventoryItem);
+  const skinProducts = skinRaw.map(enrichSkincareItem);
   const skinCheckins = db.prepare('SELECT product_id, period FROM skincare_checkins WHERE date = ?').all(today);
   const checkedMorningIds = skinCheckins.filter((c) => c.period === 'manha').map((c) => c.product_id);
   const checkedNightIds = skinCheckins.filter((c) => c.period === 'noite').map((c) => c.product_id);
@@ -397,6 +686,19 @@ app.get('/api/dashboard', (_req, res) => {
       })),
   ].sort((a, b) => a.days_left - b.days_left);
 
+  // Skincare expiry alerts (expired or expiring within 60 days)
+  const expiringAlerts = skinProducts
+    .filter((p) => p.days_until_expiry !== null && p.days_until_expiry <= 60)
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      brand: p.brand || p.category,
+      expiration_date: p.expiration_date,
+      days_until_expiry: p.days_until_expiry,
+      expiry_status: p.expiry_status,
+    }))
+    .sort((a, b) => a.days_until_expiry - b.days_until_expiry);
+
   const totalRestockCost30d = Number(restockAlerts.reduce((s, i) => s + i.price, 0).toFixed(2));
   const skinRestockCost30d = Number(
     restockAlerts.filter((i) => i.item_type === 'skincare').reduce((s, i) => s + i.price, 0).toFixed(2)
@@ -448,6 +750,7 @@ app.get('/api/dashboard', (_req, res) => {
       restock_cost_30d: medRestockCost30d,
     },
     restock_alerts: restockAlerts,
+    expiring_alerts: expiringAlerts,
     total_restock_cost_30d: totalRestockCost30d,
   });
 });
@@ -907,7 +1210,7 @@ app.get('/api/skincare', (_req, res) => {
   const rows = db
     .prepare('SELECT * FROM skincare_products WHERE active = 1 ORDER BY run_out_date ASC, step_order ASC')
     .all();
-  const products = rows.map(enrichInventoryItem);
+  const products = rows.map(enrichSkincareItem);
   const checkins = db.prepare('SELECT product_id, period FROM skincare_checkins WHERE date = ?').all(today);
   const history = db
     .prepare('SELECT * FROM restock_history WHERE item_type = ? ORDER BY purchased_at DESC, id DESC LIMIT 12')
@@ -917,6 +1220,7 @@ app.get('/api/skincare', (_req, res) => {
   const restockCost30d = Number(restock30d.reduce((s, p) => s + (Number(p.price) || 0), 0).toFixed(2));
   const totalCatalogValue = Number(products.reduce((s, p) => s + (Number(p.price) || 0), 0).toFixed(2));
   const estimatedMonthlyCost = Number(products.reduce((s, p) => s + (Number(p.monthly_cost) || 0), 0).toFixed(2));
+  const expiringSoonCount = products.filter((p) => p.days_until_expiry !== null && p.days_until_expiry <= 45).length;
 
   res.json({
     today,
@@ -927,10 +1231,13 @@ app.get('/api/skincare', (_req, res) => {
     summary: {
       total_products: products.length,
       ending_soon_count: products.filter((p) => p.days_left <= 21).length,
+      expiring_soon_count: expiringSoonCount,
       restock_cost_30d: restockCost30d,
       total_catalog_value: totalCatalogValue,
       estimated_monthly_cost: estimatedMonthlyCost,
     },
+    actives_catalog: ACTIVES_CATALOG,
+    actives_analysis: analyzeSkincareActives(products),
     history,
   });
 });
@@ -949,13 +1256,14 @@ app.post('/api/skincare/apply-routine', (req, res) => {
 
   const stmt = db.prepare(`
     INSERT INTO skincare_products
-    (name, brand, category, routine_period, step_order, price, start_date, run_out_date, estimated_duration_days, store_url, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (name, brand, category, routine_period, step_order, price, start_date, run_out_date, expiration_date, estimated_duration_days, store_url, notes, actives_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   for (const item of products) {
     const duration = Math.max(7, Number(item.estimated_duration_days) || 60);
     const period = ['manha', 'noite', 'ambos'].includes(item.routine_period) ? item.routine_period : 'ambos';
+    const actives = normalizeActivesList(item.actives);
     stmt.run(
       String(item.name || 'Produto Skincare').trim(),
       String(item.brand || '').trim(),
@@ -965,9 +1273,11 @@ app.post('/api/skincare/apply-routine', (req, res) => {
       Number(item.price) || 0,
       today,
       addDaysISO(today, duration),
+      String(item.expiration_date || '').trim(),
       duration,
       '',
-      String(item.notes || '').trim()
+      String(item.notes || '').trim(),
+      JSON.stringify(actives)
     );
   }
 
@@ -984,9 +1294,11 @@ app.post('/api/skincare', (req, res) => {
     price,
     start_date,
     run_out_date,
+    expiration_date,
     estimated_duration_days,
     store_url,
     notes,
+    actives,
   } = req.body || {};
 
   if (!name || !name.trim()) {
@@ -1004,8 +1316,8 @@ app.post('/api/skincare', (req, res) => {
   const info = db
     .prepare(`
       INSERT INTO skincare_products
-      (name, brand, category, routine_period, step_order, price, start_date, run_out_date, estimated_duration_days, store_url, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (name, brand, category, routine_period, step_order, price, start_date, run_out_date, expiration_date, estimated_duration_days, store_url, notes, actives_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       name.trim(),
@@ -1016,9 +1328,11 @@ app.post('/api/skincare', (req, res) => {
       Number(price) || 0,
       startDate,
       runOutDate,
+      String(expiration_date || '').trim(),
       computedDuration,
       (store_url || '').trim(),
-      (notes || '').trim()
+      (notes || '').trim(),
+      JSON.stringify(normalizeActivesList(actives))
     );
 
   res.status(201).json({ id: Number(info.lastInsertRowid), ok: true });
@@ -1036,11 +1350,13 @@ app.put('/api/skincare/:id', (req, res) => {
     Number(b.estimated_duration_days) ||
     Math.max(1, Math.round((new Date(`${runOutDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / 86400000)) ||
     existing.estimated_duration_days;
+  const nextActivesJson =
+    b.actives !== undefined ? JSON.stringify(normalizeActivesList(b.actives)) : existing.actives_json || '[]';
 
   db.prepare(`
     UPDATE skincare_products SET
       name = ?, brand = ?, category = ?, routine_period = ?, step_order = ?,
-      price = ?, start_date = ?, run_out_date = ?, estimated_duration_days = ?, store_url = ?, notes = ?
+      price = ?, start_date = ?, run_out_date = ?, expiration_date = ?, estimated_duration_days = ?, store_url = ?, notes = ?, actives_json = ?
     WHERE id = ?
   `).run(
     (b.name ?? existing.name).trim(),
@@ -1051,13 +1367,24 @@ app.put('/api/skincare/:id', (req, res) => {
     Number(b.price ?? existing.price) || 0,
     startDate,
     runOutDate,
+    b.expiration_date !== undefined ? String(b.expiration_date || '').trim() : existing.expiration_date || '',
     computedDuration,
     (b.store_url ?? existing.store_url).trim(),
     (b.notes ?? existing.notes).trim(),
+    nextActivesJson,
     id
   );
 
   res.json({ ok: true });
+});
+
+app.put('/api/skincare/:id/actives', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT id FROM skincare_products WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Produto não encontrado.' });
+  const actives = normalizeActivesList(req.body?.actives);
+  db.prepare('UPDATE skincare_products SET actives_json = ? WHERE id = ?').run(JSON.stringify(actives), id);
+  res.json({ ok: true, actives });
 });
 
 app.post('/api/skincare/:id/restock', (req, res) => {
@@ -1069,12 +1396,14 @@ app.post('/api/skincare/:id/restock', (req, res) => {
   const nextPrice = req.body?.price !== undefined ? Number(req.body.price) : Number(existing.price);
   const duration = Number(req.body?.estimated_duration_days) || Number(existing.estimated_duration_days) || 60;
   const nextRunOut = req.body?.run_out_date || addDaysISO(today, duration);
+  const nextExpiry =
+    req.body?.expiration_date !== undefined ? String(req.body.expiration_date || '').trim() : existing.expiration_date || '';
 
   db.prepare(`
     UPDATE skincare_products
-    SET price = ?, start_date = ?, run_out_date = ?, estimated_duration_days = ?
+    SET price = ?, start_date = ?, run_out_date = ?, expiration_date = ?, estimated_duration_days = ?
     WHERE id = ?
-  `).run(nextPrice, today, nextRunOut, duration, id);
+  `).run(nextPrice, today, nextRunOut, nextExpiry, duration, id);
 
   db.prepare(`
     INSERT INTO restock_history (item_type, item_id, item_name, price, purchased_at)
@@ -1158,11 +1487,12 @@ app.post('/api/ai/skincare/chat', async (req, res) => {
 app.post('/api/ai/skincare/review-products', async (_req, res) => {
   try {
     const ctx = buildSkincareContext();
-    const prompt = `Analise os produtos de skincare que eu já tenho cadastrados (ou diga por onde começar caso eu ainda não tenha nenhum).
+    const prompt = `Analise os produtos de skincare que eu já tenho cadastrados (incluindo os ácidos/substâncias e validades).
 Verifique:
 1. Se a ordem de aplicação de manhã e à noite está ideal.
 2. Se existe algum conflito de ativos ou risco de irritação.
-3. O que está faltando de essencial para o meu tipo de pele e orçamento.`;
+3. Se há produtos muito parecidos que posso pausar ou descartar.
+4. O que está faltando de essencial para o meu tipo de pele e orçamento.`;
 
     const { text } = await callGemini({
       systemInstruction: ctx.systemInstruction,
@@ -1184,12 +1514,40 @@ Verifique:
   }
 });
 
+app.post('/api/ai/skincare/analyze-actives', async (_req, res) => {
+  try {
+    const ctx = buildSkincareContext();
+    const prompt = `Faça uma análise detalhada de QUÍMICA E MISTURA DE ATIVOS dos meus produtos de skincare cadastrados:
+1. **O que posso misturar no mesmo horário** (Manhã e Noite) com segurança e boa sinergia.
+2. **O que NÃO devo misturar** e um cronograma semanal prático (ex: Noite A / Noite B / Noite de descanso) para alternar os ácidos sem irritar a pele.
+3. **Produtos muito parecidos / redundantes:** aponte claramente se tenho produtos com a mesma substância ou mesma função e me ajude a decidir qual manter e qual descartar ou deixar para comprar depois (levando em conta preço e validade!).`;
+
+    const { text } = await callGemini({
+      systemInstruction: ctx.systemInstruction,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    db.prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)').run(
+      'skincare',
+      'user',
+      'Analisar ácidos, misturas e produtos parecidos para descartar'
+    );
+    const info = db
+      .prepare('INSERT INTO ai_messages (assistant, role, content) VALUES (?, ?, ?)')
+      .run('skincare', 'model', text);
+
+    res.json({ id: Number(info.lastInsertRowid), reply: text });
+  } catch (err) {
+    res.status(err.code === 'MISSING_API_KEY' ? 400 : 502).json({ error: err.message });
+  }
+});
+
 app.post('/api/ai/skincare/generate-routine', async (req, res) => {
   const focus = (req.body?.focus || '').trim();
   try {
     const ctx = buildSkincareContext();
     const prompt = `Crie uma rotina completa, segura e personalizada de skincare (Manhã e Noite) para o meu perfil de pele${focus ? ` com foco em: "${focus}"` : ''}.
-Use produtos reais fáceis de achar no Brasil, com estimativa realista de preço em reais (R$) e duração em dias.
+Use produtos reais fáceis de achar no Brasil, com estimativa realista de preço em reais (R$), duração em dias e os principais ácidos/ativos de cada produto.
 Retorne APENAS um JSON válido no formato exato abaixo (sem texto fora do JSON):
 {
   "summary": "Explicação acolhedora e prática em português sobre como usar essa rotina de manhã e à noite, e cuidados importantes.",
@@ -1202,7 +1560,10 @@ Retorne APENAS um JSON válido no formato exato abaixo (sem texto fora do JSON):
       "step_order": 1,
       "price": 79.9,
       "estimated_duration_days": 60,
-      "notes": "Como e quando aplicar"
+      "notes": "Como e quando aplicar",
+      "actives": [
+        { "name": "Niacinamida", "concentration": "5%", "group": "Niacinamida" }
+      ]
     }
   ]
 }`;

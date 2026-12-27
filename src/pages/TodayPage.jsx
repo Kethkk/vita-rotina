@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from 'react';
 import {
   Dumbbell,
   Droplets,
@@ -8,30 +9,189 @@ import {
   ArrowRight,
   Sun,
   Moon,
-  Flame,
   KeyRound,
   Wand2,
+  ChevronLeft,
+  ChevronRight,
+  CalendarDays,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   apiFetch,
   formatBRL,
   formatDateBR,
+  formatDateLongBR,
   formatDaysLeft,
+  formatExpiryDays,
+  expiryBadgeClass,
   formatTodayLong,
   getGreeting,
   statusBadgeClass,
+  todayISO,
 } from '../api.js';
 
+const WEEKDAYS_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+const CATEGORY_FILTERS = [
+  { id: 'workout', label: 'Exercícios', color: 'var(--accent-fitness)', bg: 'var(--accent-fitness-soft)' },
+  { id: 'shopping', label: 'Comprar mais', color: 'var(--accent-nutrition)', bg: 'var(--accent-nutrition-soft)' },
+  { id: 'expiry', label: 'Validade / Vence', color: 'var(--status-danger)', bg: 'var(--status-danger-soft)' },
+  { id: 'skincare', label: 'Skincare', color: 'var(--accent-skincare)', bg: 'var(--accent-skincare-soft)' },
+  { id: 'medications', label: 'Remédios', color: 'var(--accent-meds)', bg: 'var(--accent-meds-soft)' },
+];
+
+function toISODate(dateObj) {
+  const y = dateObj.getUTCFullYear();
+  const m = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function buildMonthGrid(year, monthIndex) {
+  const firstOfMonth = new Date(Date.UTC(year, monthIndex, 1, 12));
+  const startDow = firstOfMonth.getUTCDay(); // 0=Dom
+  const gridStart = new Date(Date.UTC(year, monthIndex, 1 - startDow, 12));
+  const days = [];
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart.getTime() + i * 86400000);
+    days.push({
+      iso: toISODate(d),
+      dayNum: d.getUTCDate(),
+      inMonth: d.getUTCMonth() === monthIndex,
+      dow: d.getUTCDay(),
+    });
+  }
+  // Trim trailing week if entirely outside current month
+  const lastRowAllOutside = days.slice(35).every((d) => !d.inMonth);
+  return lastRowAllOutside ? days.slice(0, 35) : days;
+}
+
+function buildWeekDays(anchorIso) {
+  const anchor = new Date(`${anchorIso}T12:00:00Z`);
+  const dow = anchor.getUTCDay();
+  const sunday = new Date(anchor.getTime() - dow * 86400000);
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(sunday.getTime() + i * 86400000);
+    days.push({
+      iso: toISODate(d),
+      dayNum: d.getUTCDate(),
+      dow: d.getUTCDay(),
+      inMonth: true,
+    });
+  }
+  return days;
+}
+
 export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
+  const today = data?.today || todayISO();
+  const [viewMode, setViewMode] = useState('month'); // 'month' | 'week'
+  const [cursorDate, setCursorDate] = useState(() => todayISO());
+  const [selectedDate, setSelectedDate] = useState(() => todayISO());
+  const [calEvents, setCalEvents] = useState([]);
+  const [activeFilters, setActiveFilters] = useState({
+    workout: true,
+    shopping: true,
+    expiry: true,
+    skincare: true,
+    medications: true,
+  });
+
+  const cursorParts = useMemo(() => {
+    const [y, m] = cursorDate.split('-').map(Number);
+    return { year: y, monthIndex: (m || 1) - 1 };
+  }, [cursorDate]);
+
+  const visibleDays = useMemo(() => {
+    if (viewMode === 'week') return buildWeekDays(cursorDate);
+    return buildMonthGrid(cursorParts.year, cursorParts.monthIndex);
+  }, [viewMode, cursorDate, cursorParts]);
+
+  const rangeStart = visibleDays[0]?.iso;
+  const rangeEnd = visibleDays[visibleDays.length - 1]?.iso;
+
+  const loadCalendar = async (s, e) => {
+    if (!s || !e) return;
+    try {
+      const res = await apiFetch(`/api/calendar?start=${s}&end=${e}`);
+      setCalEvents(res.events || []);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  useEffect(() => {
+    loadCalendar(rangeStart, rangeEnd);
+  }, [rangeStart, rangeEnd, data]);
+
+  const eventsByDate = useMemo(() => {
+    const map = new Map();
+    const priority = { expiry: 0, shopping: 1, workout: 2, skincare: 3, medications: 4 };
+    const filtered = calEvents
+      .filter((ev) => activeFilters[ev.category])
+      .sort((a, b) => (priority[a.category] ?? 9) - (priority[b.category] ?? 9));
+
+    for (const ev of filtered) {
+      if (!map.has(ev.date)) map.set(ev.date, []);
+      map.get(ev.date).push(ev);
+    }
+    return map;
+  }, [calEvents, activeFilters]);
+
+  const selectedDayEvents = eventsByDate.get(selectedDate) || [];
+
+  const headerTitle = useMemo(() => {
+    const d = new Date(`${cursorDate}T12:00:00Z`);
+    if (viewMode === 'week') {
+      const startLabel = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
+        new Date(`${rangeStart}T12:00:00Z`)
+      );
+      const endLabel = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(
+        new Date(`${rangeEnd}T12:00:00Z`)
+      );
+      return `${startLabel} – ${endLabel}`;
+    }
+    return new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d);
+  }, [cursorDate, viewMode, rangeStart, rangeEnd]);
+
+  const stepCalendar = (dir) => {
+    const d = new Date(`${cursorDate}T12:00:00Z`);
+    if (viewMode === 'week') {
+      d.setUTCDate(d.getUTCDate() + dir * 7);
+    } else {
+      d.setUTCDate(1);
+      d.setUTCMonth(d.getUTCMonth() + dir);
+    }
+    setCursorDate(toISODate(d));
+  };
+
+  const jumpToToday = () => {
+    setCursorDate(today);
+    setSelectedDate(today);
+  };
+
+  const toggleFilter = (id) => {
+    setActiveFilters((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   if (!data) {
     return (
       <div className="empty-state">
-        <p>Carregando sua rotina de hoje...</p>
+        <p>Carregando sua agenda...</p>
       </div>
     );
   }
 
-  const { fitness, nutrition, skincare, medications, restock_alerts, total_restock_cost_30d } = data;
+  const {
+    fitness,
+    nutrition,
+    skincare,
+    medications,
+    restock_alerts = [],
+    expiring_alerts = [],
+    total_restock_cost_30d,
+  } = data;
+
   const waterPct = Math.min(100, Math.round((nutrition.water_ml / Math.max(1, nutrition.water_target_ml)) * 100));
   const morningDone = skincare.checked_morning_ids.length;
   const nightDone = skincare.checked_night_ids.length;
@@ -74,24 +234,20 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
     try {
       await apiFetch('/api/seed-demo', { method: 'POST' });
       await onRefresh();
-      showToast('Rotina de exemplo carregada! Você pode editar ou remover tudo.');
+      showToast('Rotina de exemplo carregada na sua agenda!');
     } catch (err) {
       showToast(err.message);
     }
   };
 
-  const coachMessage = (() => {
-    if (fitness.worked_out_today) {
-      return 'Treino de hoje garantido! Excelente constância — mantenha a hidratação e a proteína em dia.';
+  const navigateForEvent = (ev) => {
+    if (ev.category === 'workout') return onNavigate('workouts');
+    if (ev.category === 'skincare' || ev.category === 'expiry' || ev.kind === 'skincare_restock') {
+      return onNavigate('skincare');
     }
-    if (fitness.days_since_last === null) {
-      return 'Ainda não há treinos registrados. Que tal pedir ao seu Personal IA um treino sob medida para começar hoje?';
-    }
-    if (fitness.days_since_last >= 3) {
-      return `Faz ${fitness.days_since_last} dias desde o seu último treino. Vamos quebrar o ciclo hoje — mesmo 25 minutos já mantêm sua evolução viva!`;
-    }
-    return `Você completou ${fitness.workouts_this_week} de ${fitness.target_per_week} treinos nos últimos 7 dias. Pronto(a) para o próximo?`;
-  })();
+    if (ev.category === 'medications' || ev.kind === 'med_restock') return onNavigate('medications');
+    return onNavigate('today');
+  };
 
   return (
     <div
@@ -105,7 +261,9 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
         <div>
           <div className="page-eyebrow">{formatTodayLong()}</div>
           <h1 className="page-title">{getGreeting(data.user_name)}</h1>
-          <p className="page-subtitle">Seu painel diário de treinos, alimentação, skincare e remédios.</p>
+          <p className="page-subtitle">
+            Sua agenda completa: treinos, skincare, validades e quando comprar cada produto.
+          </p>
         </div>
         <div className="header-actions">
           {!data.has_api_key && (
@@ -114,7 +272,7 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
             </button>
           )}
           <button type="button" className="btn btn-primary" onClick={() => onNavigate('workouts')}>
-            <Dumbbell size={15} /> Falar com Personal IA
+            <Dumbbell size={15} /> Personal IA
           </button>
         </div>
       </header>
@@ -124,7 +282,7 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
           <div>
             <strong>Seu Vita está pronto no ZimaOS!</strong>
             <div style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-              Comece adicionando seus produtos, remédios e metas — ou carregue uma rotina de exemplo para explorar tudo agora.
+              Cadastre seus treinos, produtos de skincare e remédios — ou carregue uma rotina de exemplo para ver sua agenda preenchida agora.
             </div>
           </div>
           <button type="button" className="btn btn-primary btn-sm" onClick={handleSeedDemo}>
@@ -151,6 +309,22 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
 
         <div
           className="stat-card"
+          style={{ cursor: 'pointer', '--card-accent': 'var(--accent-skincare)' }}
+          onClick={() => onNavigate('skincare')}
+        >
+          <div className="stat-label">Skincare hoje</div>
+          <div className="stat-value tabular">
+            {morningDone + nightDone}/{skincare.morning.length + skincare.night.length}
+          </div>
+          <div className="stat-hint">
+            {expiring_alerts.length > 0
+              ? `${expiring_alerts.length} produto(s) vencendo`
+              : `Manhã ${morningDone}/${skincare.morning.length} · Noite ${nightDone}/${skincare.night.length}`}
+          </div>
+        </div>
+
+        <div
+          className="stat-card"
           style={{ cursor: 'pointer', '--card-accent': 'var(--accent-nutrition)' }}
           onClick={() => onNavigate('nutrition')}
         >
@@ -163,24 +337,10 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
 
         <div
           className="stat-card"
-          style={{ cursor: 'pointer', '--card-accent': 'var(--accent-skincare)' }}
-          onClick={() => onNavigate('skincare')}
-        >
-          <div className="stat-label">Skincare hoje</div>
-          <div className="stat-value tabular">
-            {morningDone + nightDone}/{skincare.morning.length + skincare.night.length}
-          </div>
-          <div className="stat-hint">
-            Manhã {morningDone}/{skincare.morning.length} · Noite {nightDone}/{skincare.night.length}
-          </div>
-        </div>
-
-        <div
-          className="stat-card"
           style={{ cursor: 'pointer', '--card-accent': 'var(--accent-meds)' }}
           onClick={() => onNavigate('medications')}
         >
-          <div className="stat-label">Reposições (30d)</div>
+          <div className="stat-label">Comprar (30 dias)</div>
           <div className="stat-value tabular">{formatBRL(total_restock_cost_30d)}</div>
           <div className="stat-hint">
             {restock_alerts.length} {restock_alerts.length === 1 ? 'item acabando' : 'itens acabando'}
@@ -188,41 +348,228 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
         </div>
       </section>
 
+      {/* ==========================================
+          BIG GOOGLE-CALENDAR STYLE AGENDA
+          ========================================== */}
+      <section className="cal-card" aria-label="Agenda Mensal e Semanal">
+        <div className="cal-toolbar">
+          <div className="cal-nav-group">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={jumpToToday}>
+              Hoje
+            </button>
+            <button type="button" className="icon-btn" aria-label="Anterior" onClick={() => stepCalendar(-1)}>
+              <ChevronLeft size={16} />
+            </button>
+            <button type="button" className="icon-btn" aria-label="Próximo" onClick={() => stepCalendar(1)}>
+              <ChevronRight size={16} />
+            </button>
+            <h2 className="cal-month-title">{headerTitle}</h2>
+          </div>
+
+          <div className="tabs" style={{ marginBottom: 0 }}>
+            <button
+              type="button"
+              className={`tab-btn ${viewMode === 'month' ? 'active' : ''}`}
+              onClick={() => setViewMode('month')}
+            >
+              Mês
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${viewMode === 'week' ? 'active' : ''}`}
+              onClick={() => setViewMode('week')}
+            >
+              Semana
+            </button>
+          </div>
+        </div>
+
+        {/* Category filter toggles (Google Calendar style) */}
+        <div className="cal-filters">
+          {CATEGORY_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`cal-filter-chip ${activeFilters[f.id] ? 'active' : ''}`}
+              style={{ '--chip-color': f.color, '--chip-bg': f.bg }}
+              onClick={() => toggleFilter(f.id)}
+            >
+              <span className="dot" />
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {viewMode === 'month' ? (
+          <>
+            <div className="cal-weekdays">
+              {WEEKDAYS_SHORT.map((w) => (
+                <div key={w} className="cal-weekday-cell">
+                  {w}
+                </div>
+              ))}
+            </div>
+            <div className="cal-month-grid">
+              {visibleDays.map((day) => {
+                const dayEvents = eventsByDate.get(day.iso) || [];
+                const isToday = day.iso === today;
+                const isSelected = day.iso === selectedDate;
+                return (
+                  <button
+                    key={day.iso}
+                    type="button"
+                    className={`cal-day-cell ${!day.inMonth ? 'outside' : ''} ${isToday ? 'today' : ''} ${
+                      isSelected ? 'selected' : ''
+                    }`}
+                    onClick={() => setSelectedDate(day.iso)}
+                  >
+                    <div className="cal-day-top">
+                      <span className="cal-day-num tabular">{day.dayNum}</span>
+                    </div>
+                    {dayEvents.slice(0, 3).map((ev) => (
+                      <span
+                        key={ev.id}
+                        className={`cal-event-pill ${ev.category} ${ev.done ? 'done' : ''}`}
+                        title={`${ev.title}${ev.price ? ` (${formatBRL(ev.price)})` : ''}`}
+                      >
+                        {ev.done ? '✓ ' : ''}
+                        {ev.title}
+                      </span>
+                    ))}
+                    {dayEvents.length > 3 && (
+                      <span className="cal-more-label">+{dayEvents.length - 3} mais</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="cal-week-grid">
+            {visibleDays.map((day) => {
+              const dayEvents = eventsByDate.get(day.iso) || [];
+              const isToday = day.iso === today;
+              const isSelected = day.iso === selectedDate;
+              return (
+                <div
+                  key={day.iso}
+                  className={`cal-week-col ${isSelected ? 'selected' : ''}`}
+                  onClick={() => setSelectedDate(day.iso)}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                    <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                      {WEEKDAYS_SHORT[day.dow]}
+                    </span>
+                    <span
+                      className="cal-day-num tabular"
+                      style={isToday ? { background: 'var(--accent-brand)', color: '#fff' } : undefined}
+                    >
+                      {day.dayNum}
+                    </span>
+                  </div>
+                  {dayEvents.length === 0 ? (
+                    <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>Livre</span>
+                  ) : (
+                    dayEvents.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className={`cal-week-event ${ev.category} ${ev.done ? 'done' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigateForEvent(ev);
+                        }}
+                      >
+                        <strong>
+                          {ev.done ? '✓ ' : ''}
+                          {ev.title}
+                        </strong>
+                        <span style={{ opacity: 0.85 }}>{ev.subtitle}</span>
+                        {ev.price > 0 && <strong className="tabular">{formatBRL(ev.price)}</strong>}
+                      </div>
+                    ))
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* ==========================================
+          SELECTED DAY DETAIL + QUICK CHECK-INS + ALERTS
+          ========================================== */}
       <div className="grid-main-side">
-        {/* Left Column: Actionable Daily Routines */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* Coach Check-in Card */}
+          {/* Selected Day Events */}
           <section className="card">
             <div className="section-header">
-              <h2 className="section-title" style={{ color: 'var(--accent-fitness)' }}>
-                <Flame size={18} /> Pulso de Treino & Evolução
+              <h2 className="section-title" style={{ textTransform: 'capitalize' }}>
+                <CalendarDays size={18} style={{ color: 'var(--accent-brand)' }} />
+                {selectedDate === today ? `Hoje — ${formatDateLongBR(selectedDate)}` : formatDateLongBR(selectedDate)}
               </h2>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('workouts')}>
-                Abrir Treinos <ArrowRight size={14} />
-              </button>
+              {selectedDate !== today && (
+                <button type="button" className="btn btn-soft btn-sm" onClick={jumpToToday}>
+                  Voltar para hoje
+                </button>
+              )}
             </div>
-            <p style={{ margin: '0 0 14px', fontSize: '0.92rem', color: 'var(--text-secondary)' }}>{coachMessage}</p>
-            {fitness.plans.length > 0 && (
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {fitness.plans.slice(0, 3).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => onNavigate('workouts')}
+
+            {selectedDayEvents.length === 0 ? (
+              <div className="empty-state" style={{ padding: '22px 12px' }}>
+                Nenhum compromisso ou alerta nesta data.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                {selectedDayEvents.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="card-subtle"
+                    style={{
+                      padding: '12px 14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => navigateForEvent(ev)}
                   >
-                    <Dumbbell size={13} /> {p.title}
-                  </button>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span className={`cal-event-pill ${ev.category} ${ev.done ? 'done' : ''}`}>
+                          {ev.category === 'workout'
+                            ? ev.done
+                              ? 'Treino feito'
+                              : 'Treino planejado'
+                            : ev.category === 'shopping'
+                              ? 'Comprar mais'
+                              : ev.category === 'expiry'
+                                ? 'Validade'
+                                : ev.category === 'skincare'
+                                  ? 'Skincare'
+                                  : 'Remédios'}
+                        </span>
+                        <strong style={{ fontSize: '0.92rem' }}>{ev.title}</strong>
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 3 }}>
+                        {ev.subtitle}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {ev.price > 0 && <strong className="tabular">{formatBRL(ev.price)}</strong>}
+                      <ArrowRight size={15} style={{ color: 'var(--text-muted)' }} />
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
           </section>
 
-          {/* Quick Hydration & Nutrition */}
+          {/* Interactive Today Quick Check-ins */}
           <section className="card">
             <div className="section-header">
               <h2 className="section-title" style={{ color: 'var(--accent-nutrition)' }}>
-                <Droplets size={18} /> Alimentação & Água
+                <Droplets size={18} /> Água & Alimentação de Hoje
               </h2>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('nutrition')}>
                 Nutricionista <ArrowRight size={14} />
@@ -237,10 +584,7 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
               </span>
             </div>
             <div className="progress-track" style={{ marginBottom: 14 }}>
-              <div
-                className="progress-fill"
-                style={{ width: `${waterPct}%`, background: 'var(--accent-nutrition)' }}
-              />
+              <div className="progress-fill" style={{ width: `${waterPct}%`, background: 'var(--accent-nutrition)' }} />
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleWater(250)}>
@@ -255,139 +599,114 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
             </div>
           </section>
 
-          {/* Today's Medications */}
-          <section className="card" style={{ '--module-accent': 'var(--accent-meds)' }}>
-            <div className="section-header">
-              <h2 className="section-title" style={{ color: 'var(--accent-meds)' }}>
-                <Pill size={18} /> Remédios de Hoje ({dosesTaken}/{medications.today_doses.length})
-              </h2>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('medications')}>
-                Gerenciar <ArrowRight size={14} />
-              </button>
-            </div>
-            {medications.today_doses.length === 0 ? (
-              <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-                Nenhum remédio agendado. Adicione seus remédios com preço e previsão de término na aba Remédios.
-              </p>
-            ) : (
-              <div>
-                {medications.today_doses.map((dose) => (
-                  <button
-                    key={`${dose.medication_id}-${dose.time}`}
-                    type="button"
-                    className={`check-row ${dose.taken ? 'done' : ''}`}
-                    style={{ width: '100%', textAlign: 'left' }}
-                    onClick={() => handleToggleMed(dose.medication_id, dose.time)}
-                  >
-                    <span className="check-circle">{dose.taken && <Check size={13} />}</span>
-                    <span style={{ flex: 1 }}>
-                      <strong style={{ fontSize: '0.9rem' }}>{dose.name}</strong>
-                      {dose.dosage && (
-                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}> · {dose.dosage}</span>
-                      )}
-                    </span>
-                    <span className="badge badge-neutral tabular">{dose.time}</span>
-                  </button>
-                ))}
+          {/* Today Skincare & Meds Checklists */}
+          <div className="grid-2">
+            <section className="card" style={{ '--module-accent': 'var(--accent-skincare)' }}>
+              <div className="section-header">
+                <h2 className="section-title" style={{ color: 'var(--accent-skincare)' }}>
+                  <Sparkles size={17} /> Skincare Hoje
+                </h2>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('skincare')}>
+                  Abrir <ArrowRight size={14} />
+                </button>
               </div>
-            )}
-          </section>
-
-          {/* Today's Skincare */}
-          <section className="card" style={{ '--module-accent': 'var(--accent-skincare)' }}>
-            <div className="section-header">
-              <h2 className="section-title" style={{ color: 'var(--accent-skincare)' }}>
-                <Sparkles size={18} /> Rotina de Skincare
-              </h2>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('skincare')}>
-                Ver Produtos <ArrowRight size={14} />
-              </button>
-            </div>
-
-            {skincare.morning.length === 0 && skincare.night.length === 0 ? (
-              <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-                Cadastre seus produtos de skincare na aba Skincare para acompanhar passos, preços e quando vão acabar.
-              </p>
-            ) : (
-              <div className="grid-2">
-                <div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontSize: '0.8rem',
-                      fontWeight: 700,
-                      color: 'var(--text-secondary)',
-                      marginBottom: 8,
-                    }}
-                  >
-                    <Sun size={14} /> Manhã ({morningDone}/{skincare.morning.length})
+              {skincare.morning.length === 0 && skincare.night.length === 0 ? (
+                <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                  Nenhum produto cadastrado ainda.
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <Sun size={13} /> Manhã ({morningDone}/{skincare.morning.length})
+                    </div>
+                    {skincare.morning.map((p) => {
+                      const checked = skincare.checked_morning_ids.includes(p.id);
+                      return (
+                        <button
+                          key={`m-${p.id}`}
+                          type="button"
+                          className={`check-row ${checked ? 'done' : ''}`}
+                          style={{ width: '100%', textAlign: 'left', padding: '8px 10px' }}
+                          onClick={() => handleToggleSkin(p.id, 'manha')}
+                        >
+                          <span className="check-circle">{checked && <Check size={12} />}</span>
+                          <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>{p.name}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  {skincare.morning.map((p) => {
-                    const checked = skincare.checked_morning_ids.includes(p.id);
-                    return (
-                      <button
-                        key={`m-${p.id}`}
-                        type="button"
-                        className={`check-row ${checked ? 'done' : ''}`}
-                        style={{ width: '100%', textAlign: 'left', padding: '9px 10px' }}
-                        onClick={() => handleToggleSkin(p.id, 'manha')}
-                      >
-                        <span className="check-circle">{checked && <Check size={13} />}</span>
-                        <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>{p.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontSize: '0.8rem',
-                      fontWeight: 700,
-                      color: 'var(--text-secondary)',
-                      marginBottom: 8,
-                    }}
-                  >
-                    <Moon size={14} /> Noite ({nightDone}/{skincare.night.length})
+                  <div>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <Moon size={13} /> Noite ({nightDone}/{skincare.night.length})
+                    </div>
+                    {skincare.night.map((p) => {
+                      const checked = skincare.checked_night_ids.includes(p.id);
+                      return (
+                        <button
+                          key={`n-${p.id}`}
+                          type="button"
+                          className={`check-row ${checked ? 'done' : ''}`}
+                          style={{ width: '100%', textAlign: 'left', padding: '8px 10px' }}
+                          onClick={() => handleToggleSkin(p.id, 'noite')}
+                        >
+                          <span className="check-circle">{checked && <Check size={12} />}</span>
+                          <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>{p.name}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  {skincare.night.map((p) => {
-                    const checked = skincare.checked_night_ids.includes(p.id);
-                    return (
-                      <button
-                        key={`n-${p.id}`}
-                        type="button"
-                        className={`check-row ${checked ? 'done' : ''}`}
-                        style={{ width: '100%', textAlign: 'left', padding: '9px 10px' }}
-                        onClick={() => handleToggleSkin(p.id, 'noite')}
-                      >
-                        <span className="check-circle">{checked && <Check size={13} />}</span>
-                        <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>{p.name}</span>
-                      </button>
-                    );
-                  })}
                 </div>
+              )}
+            </section>
+
+            <section className="card" style={{ '--module-accent': 'var(--accent-meds)' }}>
+              <div className="section-header">
+                <h2 className="section-title" style={{ color: 'var(--accent-meds)' }}>
+                  <Pill size={17} /> Remédios ({dosesTaken}/{medications.today_doses.length})
+                </h2>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('medications')}>
+                  Abrir <ArrowRight size={14} />
+                </button>
               </div>
-            )}
-          </section>
+              {medications.today_doses.length === 0 ? (
+                <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                  Nenhum remédio agendado.
+                </p>
+              ) : (
+                <div>
+                  {medications.today_doses.map((dose) => (
+                    <button
+                      key={`${dose.medication_id}-${dose.time}`}
+                      type="button"
+                      className={`check-row ${dose.taken ? 'done' : ''}`}
+                      style={{ width: '100%', textAlign: 'left', padding: '8px 10px' }}
+                      onClick={() => handleToggleMed(dose.medication_id, dose.time)}
+                    >
+                      <span className="check-circle">{dose.taken && <Check size={12} />}</span>
+                      <span style={{ flex: 1, fontSize: '0.82rem', fontWeight: 600 }}>{dose.name}</span>
+                      <span className="badge badge-neutral tabular">{dose.time}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         </div>
 
-        {/* Right Column: Restock & Shopping Forecast */}
+        {/* Right Sidebar: Shopping Forecast & Expiring Skincare */}
         <aside style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <section className="card">
             <div className="section-header">
               <h2 className="section-title">
-                <ShoppingBag size={18} /> Próximas Compras (30 dias)
+                <ShoppingBag size={18} style={{ color: 'var(--accent-nutrition)' }} /> Próximas Compras (30d)
               </h2>
             </div>
 
             <div className="inv-price-row" style={{ marginBottom: 14 }}>
               <div>
                 <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                  Total previsto para repor
+                  Total previsto
                 </div>
                 <div className="inv-price tabular">{formatBRL(total_restock_cost_30d)}</div>
               </div>
@@ -398,25 +717,25 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
             </div>
 
             {restock_alerts.length === 0 ? (
-              <div className="empty-state" style={{ padding: '24px 10px' }}>
-                <div className="empty-state-title">Estoque tranquilo</div>
-                <p style={{ margin: 0, fontSize: '0.84rem' }}>
-                  Nenhum produto de skincare ou remédio previsto para acabar nos próximos 30 dias.
+              <div className="empty-state" style={{ padding: '20px 10px' }}>
+                <div className="empty-state-title">Estoque em dia</div>
+                <p style={{ margin: 0, fontSize: '0.82rem' }}>
+                  Nenhum item previsto para acabar nos próximos 30 dias.
                 </p>
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
                 {restock_alerts.map((item) => (
                   <div
                     key={`${item.item_type}-${item.id}`}
                     className="card-subtle"
-                    style={{ padding: '12px 14px', cursor: 'pointer' }}
+                    style={{ padding: '11px 13px', cursor: 'pointer' }}
                     onClick={() => onNavigate(item.item_type === 'skincare' ? 'skincare' : 'medications')}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                       <div>
-                        <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>{item.name}</div>
-                        <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{item.name}</div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
                           {item.item_type === 'skincare' ? 'Skincare' : 'Remédio'}
                           {item.subtitle ? ` · ${item.subtitle}` : ''}
                         </div>
@@ -427,15 +746,53 @@ export default function TodayPage({ data, onRefresh, onNavigate, showToast }) {
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
-                        marginTop: 10,
-                        fontSize: '0.82rem',
+                        marginTop: 8,
+                        fontSize: '0.8rem',
                         color: 'var(--text-secondary)',
                       }}
                     >
-                      <span>Término: {formatDateBR(item.run_out_date)}</span>
+                      <span>Acaba: {formatDateBR(item.run_out_date)}</span>
                       <strong className="tabular" style={{ color: 'var(--text-primary)' }}>
                         {formatBRL(item.price)}
                       </strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="section-header">
+              <h2 className="section-title">
+                <AlertTriangle size={18} style={{ color: 'var(--status-danger)' }} /> Validades Skincare (60d)
+              </h2>
+            </div>
+            {expiring_alerts.length === 0 ? (
+              <div className="empty-state" style={{ padding: '18px 10px' }}>
+                <p style={{ margin: 0, fontSize: '0.82rem' }}>
+                  Nenhum produto vencendo nos próximos 60 dias. Cadastre a data de validade na aba Skincare.
+                </p>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                {expiring_alerts.map((item) => (
+                  <div
+                    key={`exp-${item.id}`}
+                    className="card-subtle"
+                    style={{ padding: '11px 13px', cursor: 'pointer' }}
+                    onClick={() => onNavigate('skincare')}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{item.name}</div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                          Validade: {formatDateBR(item.expiration_date)}
+                        </div>
+                      </div>
+                      <span className={expiryBadgeClass(item.expiry_status)}>
+                        {formatExpiryDays(item.days_until_expiry)}
+                      </span>
                     </div>
                   </div>
                 ))}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Sun,
+  CalendarDays,
   Dumbbell,
   Utensils,
   Sparkles,
@@ -16,7 +16,7 @@ import MedicationsPage from './pages/MedicationsPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 
 const NAV_ITEMS = [
-  { id: 'today', label: 'Hoje', icon: Sun, color: 'var(--accent-brand)', soft: 'var(--accent-brand-soft)' },
+  { id: 'today', label: 'Agenda', icon: CalendarDays, color: 'var(--accent-brand)', soft: 'var(--accent-brand-soft)' },
   { id: 'workouts', label: 'Treinos', icon: Dumbbell, color: 'var(--accent-fitness)', soft: 'var(--accent-fitness-soft)' },
   { id: 'nutrition', label: 'Nutrição', icon: Utensils, color: 'var(--accent-nutrition)', soft: 'var(--accent-nutrition-soft)' },
   { id: 'skincare', label: 'Skincare', icon: Sparkles, color: 'var(--accent-skincare)', soft: 'var(--accent-skincare-soft)' },

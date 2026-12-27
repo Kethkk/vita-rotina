@@ -221,8 +221,17 @@ export function buildSkincareContext() {
   const profile = JSON.parse(getSetting('skincare_profile', '{}') || '{}');
   const today = todayISO();
   const products = db
-    .prepare('SELECT name, brand, category, routine_period, step_order, price, run_out_date, notes FROM skincare_products WHERE active = 1 ORDER BY step_order ASC, id ASC')
-    .all();
+    .prepare('SELECT name, brand, category, routine_period, step_order, price, run_out_date, expiration_date, actives_json, notes FROM skincare_products WHERE active = 1 ORDER BY step_order ASC, id ASC')
+    .all()
+    .map((p) => {
+      let actives = [];
+      try {
+        actives = JSON.parse(p.actives_json || '[]');
+      } catch {
+        actives = [];
+      }
+      return { ...p, actives };
+    });
 
   return {
     userName,
@@ -240,12 +249,25 @@ PERFIL DE PELE (${today}):
 - Observações pessoais: ${profile.notes || 'Nenhuma'}
 
 PRODUTOS JÁ CADASTRADOS NA ROTINA:
-${products.length ? products.map((p) => `- Passo ${p.step_order} (${p.routine_period}): ${p.name}${p.brand ? ` (${p.brand})` : ''} [${p.category}] — R$ ${Number(p.price || 0).toFixed(2)}, acaba em ${p.run_out_date}`).join('\n') : 'Nenhum produto cadastrado ainda.'}
+${
+  products.length
+    ? products
+        .map((p) => {
+          const activesTxt = p.actives.length
+            ? ` | Ativos: ${p.actives.map((a) => `${a.name}${a.concentration ? ` (${a.concentration})` : ''}`).join(', ')}`
+            : '';
+          const expTxt = p.expiration_date ? ` | Validade: ${p.expiration_date}` : '';
+          return `- Passo ${p.step_order} (${p.routine_period}): ${p.name}${p.brand ? ` (${p.brand})` : ''} [${p.category}] — R$ ${Number(p.price || 0).toFixed(2)}, acaba em ${p.run_out_date}${expTxt}${activesTxt}`;
+        })
+        .join('\n')
+    : 'Nenhum produto cadastrado ainda.'
+}
 
 REGRAS:
 1. Sempre priorize segurança dermatológica: protetor solar FPS 50+ obrigatório pela manhã; evite misturar ativos irritantes juntos no mesmo período (ex: retinol + ácidos fortes na mesma noite para iniciantes).
 2. Respeite o orçamento informado e indique sempre a ordem correta de aplicação (limpeza -> tratamento/sérum -> hidratação -> protetor solar).
-3. Quando avaliar os produtos existentes, diga claramente se algum está faltando ou em conflito de ativos.
-4. Lembre que condições clínicas (acne severa, melasma resistente, dermatites) pedem avaliação de dermatologista.`,
+3. Quando avaliar os produtos e ácidos existentes, diga claramente o que pode misturar, o que deve alternar por noites, e quais produtos são muito parecidos/redundantes para pausar ou descartar.
+4. Avise se algum produto estiver perto da validade ou vencido.
+5. Lembre que condições clínicas (acne severa, melasma resistente, dermatites) pedem avaliação de dermatologista.`,
   };
 }

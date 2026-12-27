@@ -151,6 +151,17 @@ db.exec(`
   );
 `);
 
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('skincare_products', 'expiration_date', "TEXT DEFAULT ''");
+ensureColumn('skincare_products', 'actives_json', "TEXT DEFAULT '[]'");
+ensureColumn('medications', 'expiration_date', "TEXT DEFAULT ''");
+
 const DEFAULT_SETTINGS = {
   user_name: '',
   gemini_model: 'gemini-3.5-flash-lite',
